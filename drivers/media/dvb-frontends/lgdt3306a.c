@@ -15,6 +15,7 @@
 #include <linux/int_log.h>
 #include "lgdt3306a.h"
 #include <linux/i2c-mux.h>
+#include <linux/kref.h>
 
 
 static int debug;
@@ -71,6 +72,7 @@ struct lgdt3306a_state {
 	u32 snr;
 
 	struct i2c_mux_core *muxc;
+	struct kref ref;
 };
 
 /*
@@ -1789,6 +1791,23 @@ static void lgdt3306a_release(struct dvb_frontend *fe)
 	kfree(state);
 }
 
+/* The I2C binding and DVB frontend own separate references to this state. */
+static void lgdt3306a_free_state(struct kref *ref)
+{
+	struct lgdt3306a_state *state =
+		container_of(ref, struct lgdt3306a_state, ref);
+
+	kfree(state->cfg);
+	kfree(state);
+}
+
+static void lgdt3306a_release_i2c(struct dvb_frontend *fe)
+{
+	struct lgdt3306a_state *state = fe->demodulator_priv;
+
+	kref_put(&state->ref, lgdt3306a_free_state);
+}
+
 static const struct dvb_frontend_ops lgdt3306a_ops;
 
 struct dvb_frontend *lgdt3306a_attach(const struct lgdt3306a_config *config,
@@ -2212,6 +2231,19 @@ static int lgdt3306a_probe(struct i2c_client *client)
 	if (ret)
 		goto err_kfree;
 
+	if (config->refcounted_frontend) {
+#ifdef CONFIG_MEDIA_ATTACH
+		/* Core release balances this pin with dvb_detach(). */
+		if (!try_module_get(THIS_MODULE)) {
+			ret = -ENODEV;
+			goto err_mux;
+		}
+#endif
+		kref_init(&state->ref);
+		kref_get(&state->ref);
+		state->frontend.ops.release = lgdt3306a_release_i2c;
+	}
+
 	/* create dvb_frontend */
 	fe->ops.i2c_gate_ctrl = NULL;
 	*config->i2c_adapter = state->muxc->adapter[0];
@@ -2221,7 +2253,12 @@ static int lgdt3306a_probe(struct i2c_client *client)
 
 	return 0;
 
+#ifdef CONFIG_MEDIA_ATTACH
+err_mux:
+	i2c_mux_del_adapters(state->muxc);
+#endif
 err_kfree:
+	i2c_set_clientdata(client, NULL);
 	kfree(state);
 err_fe:
 	kfree(config);
@@ -2236,11 +2273,15 @@ static void lgdt3306a_remove(struct i2c_client *client)
 
 	i2c_mux_del_adapters(state->muxc);
 
-	state->frontend.ops.release = NULL;
-	state->frontend.demodulator_priv = NULL;
-
-	kfree(state->cfg);
-	kfree(state);
+	i2c_set_clientdata(client, NULL);
+	if (state->cfg->refcounted_frontend) {
+		kref_put(&state->ref, lgdt3306a_free_state);
+	} else {
+		state->frontend.ops.release = NULL;
+		state->frontend.demodulator_priv = NULL;
+		kfree(state->cfg);
+		kfree(state);
+	}
 }
 
 static const struct i2c_device_id lgdt3306a_id_table[] = {

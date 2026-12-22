@@ -580,7 +580,7 @@ static int pvr2_si2168_attach(struct pvr2_dvb_adapter *adap)
 
 static int pvr2_lgdt3306a_attach(struct pvr2_dvb_adapter *adap)
 {
-	struct lgdt3306a_config lgdt3306a_config;
+	struct lgdt3306a_config lgdt3306a_config = {};
 	struct i2c_adapter *adapter;
 
 	pr_debug("%s()\n", __func__);

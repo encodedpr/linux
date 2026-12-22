@@ -51,6 +51,15 @@ struct lgdt3306a_config {
 	/* returned by driver if using i2c bus multiplexing */
 	struct dvb_frontend **fe;
 	struct i2c_adapter **i2c_adapter;
+
+	/*
+	 * I2C probe only: keep frontend storage until its final release.
+	 * The bridge must detach every successfully attached frontend,
+	 * including probe/registration failures, after unregister if needed.
+	 * Hardware and the I2C mux still disappear at I2C removal.
+	 * Direct lgdt3306a_attach() and the default I2C mode are unchanged.
+	 */
+	bool refcounted_frontend;
 };
 
 #if IS_REACHABLE(CONFIG_DVB_LGDT3306A)
