@@ -1,0 +1,297 @@
+From: Human author to confirm
+Subject: [RFC PATCH 4/5] media: em28xx: retain 01595 parent storage until final frontend free
+
+The 01595 LGDT frontend can outlive USB teardown while a file remains
+open. Late core release and ts_bus_ctrl still use the embedding adapter,
+em28xx object and USB interface.
+
+Add an optional final-storage release hook in private frontend state and
+document its caller serialization and callback lifetime requirements.
+Invoke it only after backend release and the final frontend-private
+free. Retain the em28xx DVB storage, parent and interface until that
+callback runs.
+
+Enable LGDT's explicit ownership mode only in the 01595 helper. Balance
+target tuner and adapter-registration failure paths, and clear the
+adapter media pointer before its parent media device disappears. Keep a
+disconnected bus-control callback from touching transport hardware.
+
+This hook is an RFC design choice, not a claim to repair every bridge's
+parent lifetime. Compare with the proposal to avoid removed adapter
+accesses: Link:
+https://lkml.iu.edu/hypermail/linux/kernel/2612.0/12612.html
+
+Guarded ownership tests support the storage ordering. No live unplug
+test has been performed for this current-base variant.
+
+---
+drivers/media/dvb-core/dvb_frontend.c
+include/media/dvb_frontend.h
+drivers/media/usb/em28xx/em28xx-dvb.c
+
+diff --git a/drivers/media/dvb-core/dvb_frontend.c b/drivers/media/dvb-core/dvb_frontend.c
+--- a/drivers/media/dvb-core/dvb_frontend.c
++++ b/drivers/media/dvb-core/dvb_frontend.c
+@@ -97,6 +97,8 @@
+ 	struct dvb_device *dvbdev;
+ 	/* Serialize worker startup against permanent removal. */
+ 	struct mutex lifecycle_lock;
++	void (*lifetime_release)(void *priv);
++	void *lifetime_priv;
+ 	struct dvb_frontend_parameters parameters_out;
+ 	struct dvb_fe_events events;
+ 	struct semaphore sem;
+@@ -140,6 +142,8 @@
+ static void __dvb_frontend_free(struct dvb_frontend *fe)
+ {
+ 	struct dvb_frontend_private *fepriv = fe->frontend_priv;
++	void (*release)(void *) = fepriv ? fepriv->lifetime_release : NULL;
++	void *priv = fepriv ? fepriv->lifetime_priv : NULL;
+ 
+ 	if (fepriv)
+ 		dvb_device_put(fepriv->dvbdev);
+@@ -147,7 +151,23 @@
+ 	dvb_frontend_invoke_release(fe, fe->ops.release);
+ 
+ 	kfree(fepriv);
+-}
++	if (release)
++		release(priv);
++}
++
++int dvb_frontend_set_lifetime(struct dvb_frontend *fe,
++			      void (*release)(void *), void *priv)
++{
++	struct dvb_frontend_private *fepriv = fe->frontend_priv;
++
++	/* The registering driver serializes this with unregister/detach. */
++	if (!fepriv || !release || fepriv->lifetime_release)
++		return -EINVAL;
++	fepriv->lifetime_priv = priv;
++	fepriv->lifetime_release = release;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(dvb_frontend_set_lifetime);
+ 
+ static void dvb_frontend_free(struct kref *ref)
+ {
+diff --git a/include/media/dvb_frontend.h b/include/media/dvb_frontend.h
+--- a/include/media/dvb_frontend.h
++++ b/include/media/dvb_frontend.h
+@@ -735,6 +735,21 @@
+ int dvb_unregister_frontend(struct dvb_frontend *fe);
+ 
+ /**
++ * dvb_frontend_set_lifetime() - Retain driver storage until final frontend free
++ * @fe: successfully registered frontend
++ * @release: nonblocking storage-release callback, called after backend release
++ * @priv: callback argument
++ *
++ * The caller takes the storage reference before this call and serializes it
++ * with unregister/detach. The callback must remain executable through final
++ * frontend release (for example, via the adapter module owning the file ops).
++ * It must not require the frontend, which may already have been freed.
++ * No callback is installed on error; the caller then drops its reference.
++ */
++int dvb_frontend_set_lifetime(struct dvb_frontend *fe,
++			      void (*release)(void *), void *priv);
++
++/**
+  * dvb_frontend_detach() - Detaches and frees frontend specific data
+  *
+  * @fe: pointer to &struct dvb_frontend
+diff --git a/drivers/media/usb/em28xx/em28xx-dvb.c b/drivers/media/usb/em28xx/em28xx-dvb.c
+--- a/drivers/media/usb/em28xx/em28xx-dvb.c
++++ b/drivers/media/usb/em28xx/em28xx-dvb.c
+@@ -79,6 +79,8 @@
+ 
+ struct em28xx_dvb {
+ 	struct dvb_frontend        *fe[2];
++	struct kref                ref;
++	struct em28xx             *dev;
+ 
+ 	/* feed count management */
+ 	struct mutex               lock;
+@@ -101,6 +103,54 @@
+ 	struct i2c_client	*i2c_client_tuner;
+ 	struct i2c_client	*i2c_client_sec;
+ };
++
++static void em28xx_dvb_free(struct kref *ref)
++{
++	struct em28xx_dvb *dvb = container_of(ref, struct em28xx_dvb, ref);
++	struct em28xx *dev = dvb->dev;
++	struct usb_interface *intf = dev->intf;
++
++	kfree(dvb);
++	kref_put(&dev->ref, em28xx_free_device);
++	usb_put_intf(intf);
++}
++
++static void em28xx_dvb_frontend_free(void *priv)
++{
++	struct em28xx_dvb *dvb = priv;
++
++	kref_put(&dvb->ref, em28xx_dvb_free);
++}
++
++static int em28xx_dvb_register_frontend(struct em28xx_dvb *dvb,
++					struct dvb_frontend *fe)
++{
++	int ret = dvb_register_frontend(&dvb->adapter, fe);
++
++	if (ret < 0)
++		return ret;
++	/* The I2C LGDT frontend can outlive both USB transport instances. */
++	if (dvb->dev->model != EM28174_BOARD_HAUPPAUGE_WINTV_DUALHD_01595)
++		return 0;
++	kref_get(&dvb->ref);
++	ret = dvb_frontend_set_lifetime(fe, em28xx_dvb_frontend_free, dvb);
++	if (ret) {
++		kref_put(&dvb->ref, em28xx_dvb_free);
++		dvb_unregister_frontend(fe);
++	}
++	return ret;
++}
++
++static void em28xx_dvb_unregister_adapter(struct em28xx_dvb *dvb)
++{
++#ifdef CONFIG_MEDIA_CONTROLLER_DVB
++	/* Clear the media pointer before a late frontend close. */
++	mutex_lock(&dvb->adapter.mdev_lock);
++	dvb->adapter.mdev = NULL;
++	mutex_unlock(&dvb->adapter.mdev_lock);
++#endif
++	dvb_unregister_adapter(&dvb->adapter);
++}
+ 
+ static inline void print_err_status(struct em28xx *dev,
+ 				    int packet, int status)
+@@ -290,6 +340,8 @@
+ 	struct em28xx_i2c_bus *i2c_bus = fe->dvb->priv;
+ 	struct em28xx *dev = i2c_bus->dev;
+ 
++	if (dev->disconnected)
++		return -ENODEV;
+ 	if (acquire)
+ 		return em28xx_set_mode(dev, EM28XX_DIGITAL_MODE);
+ 	else
+@@ -1001,6 +1053,10 @@
+ 		dev_warn(&dev->intf->dev,
+ 			 "dvb_register_adapter failed (errno = %d)\n",
+ 			 result);
++		if (dev->model == EM28174_BOARD_HAUPPAUGE_WINTV_DUALHD_01595) {
++			dvb_frontend_detach(dvb->fe[0]);
++			dvb->fe[0] = NULL;
++		}
+ 		goto fail_adapter;
+ 	}
+ #ifdef CONFIG_MEDIA_CONTROLLER_DVB
+@@ -1015,7 +1071,7 @@
+ 	dvb->adapter.priv = &dev->i2c_bus[dev->def_i2c_bus];
+ 
+ 	/* register frontend */
+-	result = dvb_register_frontend(&dvb->adapter, dvb->fe[0]);
++	result = em28xx_dvb_register_frontend(dvb, dvb->fe[0]);
+ 	if (result < 0) {
+ 		dev_warn(&dev->intf->dev,
+ 			 "dvb_register_frontend failed (errno = %d)\n",
+@@ -1025,7 +1081,7 @@
+ 
+ 	/* register 2nd frontend */
+ 	if (dvb->fe[1]) {
+-		result = dvb_register_frontend(&dvb->adapter, dvb->fe[1]);
++		result = em28xx_dvb_register_frontend(dvb, dvb->fe[1]);
+ 		if (result < 0) {
+ 			dev_warn(&dev->intf->dev,
+ 				 "2nd dvb_register_frontend failed (errno = %d)\n",
+@@ -1121,7 +1177,7 @@
+ 		dvb_frontend_detach(dvb->fe[1]);
+ fail_frontend0:
+ 	dvb_frontend_detach(dvb->fe[0]);
+-	dvb_unregister_adapter(&dvb->adapter);
++	em28xx_dvb_unregister_adapter(dvb);
+ fail_adapter:
+ 	return result;
+ }
+@@ -1139,7 +1195,7 @@
+ 	if (dvb->fe[1] && !dvb->dont_attach_fe1)
+ 		dvb_frontend_detach(dvb->fe[1]);
+ 	dvb_frontend_detach(dvb->fe[0]);
+-	dvb_unregister_adapter(&dvb->adapter);
++	em28xx_dvb_unregister_adapter(dvb);
+ }
+ 
+ static int em28174_dvb_init_pctv_460e(struct em28xx *dev)
+@@ -1457,6 +1513,7 @@
+ 
+ 	/* attach demod */
+ 	lgdt3306a_config = hauppauge_01595_lgdt3306a_config;
++	lgdt3306a_config.refcounted_frontend = true;
+ 	lgdt3306a_config.fe = &dvb->fe[0];
+ 	lgdt3306a_config.i2c_adapter = &adapter;
+ 	addr = (dev->ts == PRIMARY_TS) ? 0x59 : 0x0e;
+@@ -1480,7 +1537,10 @@
+ 						 adapter,
+ 						 addr, &si2157_config);
+ 	if (!dvb->i2c_client_tuner) {
++		dvb_frontend_detach(dvb->fe[0]);
++		dvb->fe[0] = NULL;
+ 		dvb_module_release(dvb->i2c_client_demod[0]);
++		dvb->i2c_client_demod[0] = NULL;
+ 		return -ENODEV;
+ 	}
+ 
+@@ -1718,6 +1778,10 @@
+ 		return -ENOMEM;
+ 
+ 	dev->dvb = dvb;
++	kref_init(&dvb->ref);
++	dvb->dev = dev;
++	kref_get(&dev->ref);
++	usb_get_intf(dev->intf);
+ 	dvb->fe[0] = NULL;
+ 	dvb->fe[1] = NULL;
+ 	dvb->i2c_client_demod[0] = NULL;
+@@ -1740,7 +1804,7 @@
+ 	if (result) {
+ 		dev_err(&dev->intf->dev,
+ 			"failed to pre-allocate USB transfer buffers for DVB.\n");
+-		kfree(dvb);
++		kref_put(&dvb->ref, em28xx_dvb_free);
+ 		dev->dvb = NULL;
+ 		return result;
+ 	}
+@@ -2239,8 +2303,6 @@
+ 	usb_set_interface(udev, dev->ifnum, dvb_alt);
+ 	dev_info(&dev->intf->dev, "DVB extension successfully initialized\n");
+ 
+-	kref_get(&dev->ref);
+-
+ ret:
+ 	em28xx_set_mode(dev, EM28XX_SUSPEND);
+ 	mutex_unlock(&dev->lock);
+@@ -2248,7 +2310,11 @@
+ 
+ out_free:
+ 	em28xx_uninit_usb_xfer(dev, EM28XX_DIGITAL_MODE);
+-	kfree(dvb);
++	if (dev->model == EM28174_BOARD_HAUPPAUGE_WINTV_DUALHD_01595) {
++		dvb_module_release(dvb->i2c_client_tuner);
++		dvb_module_release(dvb->i2c_client_demod[0]);
++	}
++	kref_put(&dvb->ref, em28xx_dvb_free);
+ 	dev->dvb = NULL;
+ 	goto ret;
+ }
+@@ -2306,9 +2372,8 @@
+ 	dvb_module_release(dvb->i2c_client_demod[1]);
+ 	dvb_module_release(dvb->i2c_client_demod[0]);
+ 
+-	kfree(dvb);
+ 	dev->dvb = NULL;
+-	kref_put(&dev->ref, em28xx_free_device);
++	kref_put(&dvb->ref, em28xx_dvb_free);
+ 
+ 	return 0;
+ }

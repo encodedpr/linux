@@ -1,0 +1,387 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Guarded single-step state model. No real worker, lock, or device operation. */
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdint.h>
+#include <errno.h>
+
+#define DVB_FE_NO_EXIT 0
+#define DVB_FE_NORMAL_EXIT 1
+#define DVB_FE_DEVICE_REMOVED 2
+#define DVB_FE_DEVICE_RESUME 3
+#define FESTATE_IDLE 0
+#define ERESTARTSYS 512
+#define COMPAT_FE_SET_PROPERTY 1001
+#define COMPAT_FE_GET_PROPERTY 1002
+#define dev_dbg(device, ...) ((void)0)
+#define dev_warn(device, ...) ((void)0)
+#define mb() ((void)0)
+#define current ((void *)0)
+#define IS_ERR(pointer) false
+#define PTR_ERR(pointer) (-EIO)
+#define kthread_run(function, frontend, ...) stub_kthread_run(frontend)
+#define kthread_create(function, frontend, ...) stub_kthread_run(frontend)
+#define READ_ONCE(value) (value)
+#define WRITE_ONCE(value, new_value) ((value) = (new_value))
+#define cmpxchg(pointer, old_value, new_value) stub_cmpxchg(pointer, old_value, new_value)
+#define lockdep_assert_held(lock) require((lock)->held, "source internal lifecycle lock must be held")
+
+struct semaphore { int count; };
+struct task_struct { int identity; int owner_refs; };
+struct mutex { bool held; };
+struct dvb_device { void *priv; };
+struct dvb_frontend_private {
+    struct mutex lifecycle_lock;
+    struct semaphore sem;
+    struct task_struct *thread;
+    struct task_struct *thread_task;
+    struct dvb_device *dvbdev;
+    int state;
+    struct { int wait_queue; } events;
+};
+struct dvb_frontend { struct dvb_frontend_private *frontend_priv; int exit; };
+struct file { void *private_data; };
+struct fixture {
+    struct dvb_frontend fe;
+    struct dvb_frontend_private fepriv;
+    struct dvb_device device;
+    struct file file;
+    struct task_struct old_worker, new_worker;
+    bool stop_requested, autonomous_exit;
+    int assertions, starts, stops, wakes, compat_handlers, native_handlers;
+    int device_removes, frontend_puts;
+    bool request_unregister_during_start, unregister_deferred;
+    bool pending_worker_exit_store;
+    bool worker_already_exited;
+};
+static struct fixture *active;
+static struct mutex frontend_mutex;
+
+static void require(bool condition, const char *message)
+{
+    if (!condition) {
+        fprintf(stderr, "ASSERTION FAILED: %s\n", message);
+        active->assertions++;
+    }
+}
+static int down_interruptible(struct semaphore *sem)
+{
+    require(sem->count == 1, "modeled semaphore acquisition must be available");
+    sem->count--;
+    if (active->pending_worker_exit_store) {
+        active->pending_worker_exit_store = false;
+        active->fe.exit = DVB_FE_NO_EXIT;
+    }
+    return 0;
+}
+static inline void down(struct semaphore *sem) { (void)down_interruptible(sem); }
+static void up(struct semaphore *sem)
+{
+    require(sem->count == 0, "modeled semaphore release must be balanced");
+    sem->count++;
+}
+static inline void sema_init(struct semaphore *sem, int value) { sem->count = value; }
+static bool kthread_should_stop(void) { return active->stop_requested; }
+static int dvb_frontend_is_exiting(struct dvb_frontend *fe)
+{
+    return fe->exit != DVB_FE_NO_EXIT || active->autonomous_exit;
+}
+static void dvb_frontend_wakeup(struct dvb_frontend *fe)
+{
+    require(fe == &active->fe, "wake only the modeled frontend");
+    require(fe->frontend_priv->thread != NULL,
+            "worker must finish its frontend wakeup before publishing thread exit");
+    active->wakes++;
+}
+static bool captured_worker_exit_branch(struct dvb_frontend *fe)
+{
+    struct dvb_frontend_private *fepriv = fe->frontend_priv;
+    bool semheld = false;
+    do {
+        /* CAPTURED_WORKER_EXIT_BRANCH */
+    } while (0);
+    return semheld;
+}
+static int captured_worker_exit_tail(struct dvb_frontend *fe, bool semheld)
+{
+    struct dvb_frontend_private *fepriv = fe->frontend_priv;
+    /* CAPTURED_WORKER_EXIT_TAIL */
+}
+static int kthread_stop(struct task_struct *worker)
+{
+    require(worker == &active->old_worker || worker == &active->new_worker,
+            "stop only a modeled worker identity");
+    active->stops++;
+    if (active->worker_already_exited) {
+        active->worker_already_exited = false;
+        return 0;
+    }
+    bool previous = active->stop_requested;
+    active->stop_requested = true;
+    bool semheld = captured_worker_exit_branch(&active->fe);
+    int result = captured_worker_exit_tail(&active->fe, semheld);
+    active->stop_requested = previous;
+    return result;
+}
+static int dvb_unregister_frontend(struct dvb_frontend *fe);
+static void dvb_frontend_stop(struct dvb_frontend *fe);
+static struct task_struct *stub_kthread_run(struct dvb_frontend *fe)
+{
+    require(fe == &active->fe, "start only the modeled frontend worker");
+    active->starts++;
+    if (active->request_unregister_during_start) {
+        if (fe->frontend_priv->lifecycle_lock.held)
+            active->unregister_deferred = true;
+        else
+            dvb_unregister_frontend(fe);
+    }
+    return &active->new_worker;
+}
+static inline int stub_cmpxchg(int *pointer, int old_value, int new_value)
+{
+    int previous = *pointer;
+    if (previous == old_value) *pointer = new_value;
+    return previous;
+}
+static inline void get_task_struct(struct task_struct *task)
+{
+    require(task->owner_refs == 0, "retain one driver-owned task reference");
+    task->owner_refs++;
+}
+static inline void put_task_struct(struct task_struct *task)
+{
+    require(task->owner_refs == 1, "release one driver-owned task reference after join");
+    task->owner_refs--;
+}
+static inline int wake_up_process(struct task_struct *task)
+{
+    require(task == active->fepriv.thread && task == active->fepriv.thread_task,
+            "publish the running marker and retained owner before wakeup");
+    require(task->owner_refs == 1, "retain the task before wakeup");
+    return 1;
+}
+static bool signal_pending(void *task) { (void)task; return false; }
+static void mutex_lock(struct mutex *mutex)
+{
+    require(!mutex->held, "modeled frontend mutex must not recurse");
+    mutex->held = true;
+}
+static void mutex_unlock(struct mutex *mutex)
+{
+    require(mutex->held, "modeled frontend mutex release must balance acquisition");
+    mutex->held = false;
+}
+static inline void wake_up_interruptible(int *queue) { (void)queue; }
+static void dvb_remove_device(struct dvb_device *device)
+{
+    require(device == &active->device, "remove only the modeled frontend device");
+    require(!active->fepriv.lifecycle_lock.held,
+            "release lifecycle lock before waiting for the modeled minor write lock");
+    active->device_removes++;
+}
+static void dvb_frontend_put(struct dvb_frontend *fe)
+{
+    require(fe == &active->fe, "put only the modeled frontend ownership");
+    active->frontend_puts++;
+}
+static int dvb_frontend_handle_compat_ioctl(struct file *file, unsigned int cmd,
+                                            unsigned long arg)
+{
+    (void)cmd; (void)arg;
+    require(file == &active->file && active->fepriv.sem.count == 0,
+            "compat handler must execute under the modeled frontend semaphore");
+    active->compat_handlers++;
+    return 41;
+}
+static void *compat_ptr(unsigned long value) { return (void *)(uintptr_t)value; }
+static long dvb_frontend_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+    (void)cmd; (void)arg;
+    require(file == &active->file, "forward only the modeled native ioctl");
+    active->native_handlers++;
+    return 77;
+}
+
+/* CAPTURED_FUNCTIONS */
+
+static void locked_stop(void)
+{
+    mutex_lock(&active->fepriv.lifecycle_lock);
+    dvb_frontend_stop(&active->fe);
+    mutex_unlock(&active->fepriv.lifecycle_lock);
+}
+
+static void initialize(struct fixture *fixture)
+{
+    memset(fixture, 0, sizeof(*fixture));
+    active = fixture;
+    frontend_mutex.held = false;
+    fixture->fe.frontend_priv = &fixture->fepriv;
+    fixture->fepriv.sem.count = 1;
+    fixture->fepriv.dvbdev = &fixture->device;
+    fixture->device.priv = &fixture->fe;
+    fixture->file.private_data = &fixture->device;
+}
+static int self_exit_case(void)
+{
+    struct fixture fixture;
+    initialize(&fixture);
+    fixture.fe.exit = DVB_FE_DEVICE_REMOVED;
+    fixture.fepriv.thread = &fixture.old_worker;
+    fixture.fepriv.thread_task = &fixture.old_worker;
+    fixture.old_worker.owner_refs = 1;
+    /* The worker observes removal on its own before kthread_stop is called. */
+    bool semheld = captured_worker_exit_branch(&fixture.fe);
+    require(fixture.fe.exit == DVB_FE_DEVICE_REMOVED,
+            "worker exit branch must preserve an already-permanent removal marker");
+    require(captured_worker_exit_tail(&fixture.fe, semheld) == 0,
+            "modeled worker final exit must finish normally");
+    require(fixture.fe.exit == DVB_FE_DEVICE_REMOVED && !fixture.fepriv.thread,
+            "worker self-exit must preserve removal without an explicit stop request");
+    require(fixture.fepriv.thread_task == &fixture.old_worker && fixture.old_worker.owner_refs == 1,
+            "self-exit must leave the retained task available for a later join");
+    fixture.worker_already_exited = true;
+    locked_stop(); /* Late stop sees that the worker already exited. */
+    require(!fixture.fepriv.thread_task && !fixture.old_worker.owner_refs && fixture.stops == 1,
+            "late stop must join the exited task and release its retained reference");
+    int result = dvb_frontend_start(&fixture.fe);
+    require(result == -ENODEV && fixture.starts == 0,
+            "removed frontend must not restart after its worker self-exited");
+    return fixture.assertions ? 1 : 0;
+}
+
+static int interleaving_case(void)
+{
+    struct fixture fixture;
+    initialize(&fixture);
+    fixture.request_unregister_during_start = true;
+    int result = dvb_frontend_start(&fixture.fe);
+    require(result == 0, "the first connected start may finish before removal");
+    up(&fixture.fepriv.sem); /* First worker action, after start publishes. */
+    require(fixture.unregister_deferred,
+            "removal must serialize behind start's removal check and worker publication");
+    if (fixture.unregister_deferred)
+        dvb_unregister_frontend(&fixture.fe);
+    require(fixture.fe.exit == DVB_FE_DEVICE_REMOVED && !fixture.fepriv.thread,
+            "successful unregister must leave no published running worker");
+    require(!fixture.fepriv.lifecycle_lock.held,
+            "final reference release must occur outside lifecycle lock");
+    return fixture.assertions ? 1 : 0;
+}
+
+static int epilogue_case(void)
+{
+    struct fixture fixture;
+    initialize(&fixture);
+    /* A stale epilogue decision becomes visible at the final semaphore drain. */
+    fixture.pending_worker_exit_store = true;
+    require(dvb_unregister_frontend(&fixture.fe) == 0,
+            "unregister with a pending worker epilogue must complete");
+    require(!fixture.pending_worker_exit_store && fixture.fe.exit == DVB_FE_DEVICE_REMOVED,
+            "permanent removal must be established after the final worker-state store");
+    return fixture.assertions ? 1 : 0;
+}
+
+static int epilogue_without_sem_case(void)
+{
+    struct fixture fixture;
+    initialize(&fixture);
+    fixture.fe.exit = DVB_FE_DEVICE_REMOVED;
+    fixture.fepriv.thread = &fixture.old_worker;
+    fixture.fepriv.thread_task = &fixture.old_worker;
+    fixture.old_worker.owner_refs = 1;
+    require(captured_worker_exit_tail(&fixture.fe, false) == 0,
+            "worker epilogue without semaphore ownership must finish");
+    require(!fixture.fepriv.thread && fixture.fe.exit == DVB_FE_DEVICE_REMOVED &&
+            fixture.fepriv.sem.count == 1,
+            "non-owner epilogue must preserve removal and leave the semaphore balanced");
+    return fixture.assertions ? 1 : 0;
+}
+static int unregister_case(void)
+{
+    struct fixture fixture;
+    initialize(&fixture);
+    require(dvb_unregister_frontend(&fixture.fe) == 0,
+            "logical unregister must finish successfully");
+    require(fixture.fe.exit == DVB_FE_DEVICE_REMOVED,
+            "unregister must leave a permanent removal marker even without a worker");
+    int result = dvb_frontend_start(&fixture.fe);
+    require(result == -ENODEV && fixture.starts == 0,
+            "unregistered frontend must reject restarting before worker creation");
+    require(fixture.device_removes == 1 && fixture.frontend_puts == 1 && !frontend_mutex.held,
+            "unregister must preserve device/ref cleanup and release its mutex");
+    return fixture.assertions ? 1 : 0;
+}
+static int removed_live_case(void)
+{
+    struct fixture fixture;
+    initialize(&fixture);
+    fixture.fe.exit = DVB_FE_DEVICE_REMOVED;
+    fixture.fepriv.thread = &fixture.old_worker;
+    fixture.fepriv.thread_task = &fixture.old_worker;
+    fixture.old_worker.owner_refs = 1;
+    int result = dvb_frontend_start(&fixture.fe);
+    require(result == -ENODEV && fixture.starts == 0 && fixture.stops == 1,
+            "restart must stop an old removed worker while refusing a replacement");
+    require(fixture.fe.exit == DVB_FE_DEVICE_REMOVED && fixture.fepriv.sem.count == 1,
+            "removed restart rejection must preserve its marker and release the semaphore");
+    return fixture.assertions ? 1 : 0;
+}
+static int reopen_case(void)
+{
+    struct fixture fixture;
+    initialize(&fixture);
+    fixture.fe.exit = DVB_FE_NORMAL_EXIT;
+    fixture.fepriv.thread = &fixture.old_worker;
+    fixture.fepriv.thread_task = &fixture.old_worker;
+    fixture.old_worker.owner_refs = 1;
+    int result = dvb_frontend_start(&fixture.fe);
+    require(result == 0 && fixture.stops == 1 && fixture.starts == 1,
+            "connected reopen must stop the previous exiting worker and start a replacement");
+    require(fixture.fe.exit == DVB_FE_NO_EXIT && fixture.fepriv.thread == &fixture.new_worker,
+            "generic worker stop must not permanently remove a connected frontend");
+    return fixture.assertions ? 1 : 0;
+}
+static int compat_case(bool removed, unsigned int command)
+{
+    struct fixture fixture;
+    initialize(&fixture);
+    fixture.fe.exit = removed ? DVB_FE_DEVICE_REMOVED : DVB_FE_NO_EXIT;
+    long result = dvb_frontend_compat_ioctl(&fixture.file, command, 123);
+    if (removed)
+        require(result == -ENODEV && !fixture.compat_handlers && !fixture.native_handlers,
+                "removed compat property ioctl must reject without reaching a hardware handler");
+    else
+        require(result == 41 && fixture.compat_handlers == 1 && !fixture.native_handlers,
+                "connected compat property ioctl must preserve handler dispatch and return value");
+    require(fixture.fepriv.sem.count == 1, "compat ioctl must release its modeled semaphore");
+    return fixture.assertions ? 1 : 0;
+}
+static int compat_fallback_case(void)
+{
+    struct fixture fixture;
+    initialize(&fixture);
+    long result = dvb_frontend_compat_ioctl(&fixture.file, 77, 123);
+    require(result == 77 && fixture.native_handlers == 1 && !fixture.compat_handlers,
+            "non-property compat ioctl must retain native forwarding");
+    require(fixture.fepriv.sem.count == 1, "native forwarding must not acquire the compat property lock");
+    return fixture.assertions ? 1 : 0;
+}
+int main(int argc, char **argv)
+{
+    if (argc != 2) return 2;
+    if (!strcmp(argv[1], "worker-epilogue-without-sem")) return epilogue_without_sem_case();
+    if (!strcmp(argv[1], "worker-epilogue-drain")) return epilogue_case();
+    if (!strcmp(argv[1], "start-unregister-interleaving")) return interleaving_case();
+    if (!strcmp(argv[1], "removed-worker-self-exit")) return self_exit_case();
+    if (!strcmp(argv[1], "unregister-prevents-restart")) return unregister_case();
+    if (!strcmp(argv[1], "removed-live-worker-restart")) return removed_live_case();
+    if (!strcmp(argv[1], "connected-close-reopen")) return reopen_case();
+    if (!strcmp(argv[1], "compat-removed-get")) return compat_case(true, COMPAT_FE_GET_PROPERTY);
+    if (!strcmp(argv[1], "compat-removed-set")) return compat_case(true, COMPAT_FE_SET_PROPERTY);
+    if (!strcmp(argv[1], "compat-connected-get")) return compat_case(false, COMPAT_FE_GET_PROPERTY);
+    if (!strcmp(argv[1], "compat-connected-set")) return compat_case(false, COMPAT_FE_SET_PROPERTY);
+    if (!strcmp(argv[1], "compat-native-fallback")) return compat_fallback_case();
+    return 2;
+}

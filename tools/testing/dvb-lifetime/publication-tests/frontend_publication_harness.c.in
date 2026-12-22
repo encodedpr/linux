@@ -1,0 +1,459 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Stable task metadata models reclaim; no actual task memory is freed/accessed. */
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdint.h>
+#include <errno.h>
+
+#define DVB_FE_NO_EXIT 0
+#define DVB_FE_NORMAL_EXIT 1
+#define DVB_FE_DEVICE_REMOVED 2
+#define DVB_FE_DEVICE_RESUME 3
+#define FESTATE_IDLE 0
+#define READ_ONCE(value) (value)
+#define WRITE_ONCE(place, value) ((place) = (value))
+#define cmpxchg(pointer, old_value, new_value) model_cmpxchg(pointer, old_value, new_value)
+#define mb() ((void)0)
+#define dev_dbg(device, ...) ((void)0)
+#define dev_warn(device, ...) ((void)0)
+#define current ((void *)0)
+#define IS_ERR(pointer) ((pointer) == model_error_task())
+#define PTR_ERR(pointer) (-ENOMEM)
+#define kthread_run(function, frontend, ...) model_run(frontend)
+#define kthread_create(function, frontend, ...) model_create(frontend)
+/* Preemption can occur after a source guard and before its argument is read. */
+#define kthread_stop(task) model_stop((model_before_stop_argument(), (task)))
+#define lockdep_assert_held(lock) require((lock)->held, "source internal lifecycle lock must be held")
+
+struct semaphore { int count; };
+struct mutex { bool held; };
+struct task_struct { unsigned int opaque_identity; };
+struct dvb_device { int unused; };
+struct dvb_frontend_private {
+    struct semaphore sem;
+    struct mutex lifecycle_lock;
+    struct task_struct *thread;
+    struct task_struct *thread_task;
+    struct dvb_device *dvbdev;
+    int state;
+    struct { int wait_queue; } events;
+};
+struct dvb_frontend { struct dvb_frontend_private *frontend_priv; int exit; };
+struct task_state {
+    struct task_struct identity;
+    bool allocated, entered, exited, reclaimed;
+    int worker_refs, owner_refs, stop_refs;
+    int owner_gets, owner_puts;
+};
+struct fixture {
+    struct dvb_frontend fe;
+    struct dvb_frontend_private fepriv;
+    struct dvb_device device;
+    struct task_state tasks[4];
+    bool exit_during_wake, exit_before_stop_argument, defer_threadfn;
+    bool fail_creation, pending_signal;
+    int assertions, creates, allocated, wakes, joins, invalid_joins, would_block;
+    int device_removes, frontend_puts, worker_wakeups;
+};
+static struct fixture *active;
+static struct mutex frontend_mutex;
+
+static void require(bool condition, const char *message)
+{
+    if (!condition) {
+        fprintf(stderr, "ASSERTION FAILED: %s\n", message);
+        active->assertions++;
+    }
+}
+static inline int model_cmpxchg(int *pointer, int old_value, int new_value)
+{
+    int previous = *pointer;
+    if (previous == old_value) *pointer = new_value;
+    return previous;
+}
+static int down_interruptible(struct semaphore *sem)
+{
+    if (!sem->count) {
+        active->would_block++;
+        return -EINTR;
+    }
+    require(sem->count == 1, "modeled semaphore has exactly one permit");
+    sem->count--;
+    return 0;
+}
+static void down(struct semaphore *sem)
+{
+    if (!sem->count) {
+        active->would_block++;
+        return; /* Instrumented continuation only; no real blocking occurs. */
+    }
+    require(sem->count == 1, "modeled uninterruptible acquisition has one permit");
+    sem->count--;
+}
+static void up(struct semaphore *sem)
+{
+    require(sem->count == 0, "semaphore release must balance an inherited/acquired hold");
+    sem->count++;
+}
+static inline void sema_init(struct semaphore *sem, int value) { sem->count = value; }
+static void mutex_lock(struct mutex *lock)
+{
+    require(!lock->held, "modeled lifecycle mutex must not recurse");
+    lock->held = true;
+}
+static void mutex_unlock(struct mutex *lock)
+{
+    require(lock->held, "modeled lifecycle unlock must balance its acquisition");
+    lock->held = false;
+}
+static bool signal_pending(void *task) { (void)task; return active->pending_signal; }
+static inline void wake_up_interruptible(int *queue) { (void)queue; }
+static void dvb_frontend_wakeup(struct dvb_frontend *fe)
+{
+    require(fe == &active->fe, "wake only the modeled frontend");
+    active->worker_wakeups++;
+}
+static void dvb_remove_device(struct dvb_device *device)
+{
+    require(device == &active->device, "remove only the modeled frontend device");
+    active->device_removes++;
+}
+static void dvb_frontend_put(struct dvb_frontend *fe)
+{
+    require(fe == &active->fe, "put only the modeled frontend reference");
+    active->frontend_puts++;
+}
+static struct task_struct *model_error_task(void)
+{
+    return (struct task_struct *)(intptr_t)-ENOMEM;
+}
+static struct task_state *identity_state(struct task_struct *task)
+{
+    /* Compare opaque addresses; never dereference the supplied task argument. */
+    for (int index = 0; index < 4; index++)
+        if (task == &active->tasks[index].identity && active->tasks[index].allocated)
+            return &active->tasks[index];
+    return NULL;
+}
+static int total_refs(struct task_state *state)
+{
+    return state->worker_refs + state->owner_refs + state->stop_refs;
+}
+static void mark_reclaim(struct task_state *state)
+{
+    require(total_refs(state) >= 0, "task reference accounting must not underflow");
+    if (!total_refs(state)) {
+        require(state->exited, "only an exited task identity may become reclaimable");
+        state->reclaimed = true;
+    }
+}
+static inline void get_task_struct(struct task_struct *task)
+{
+    struct task_state *state = identity_state(task);
+    require(state && !state->reclaimed && total_refs(state) > 0,
+            "creator must retain a live task identity before it can be reclaimed");
+    if (!state || state->reclaimed || total_refs(state) <= 0)
+        return;
+    state->owner_refs++;
+    state->owner_gets++;
+}
+static inline void put_task_struct(struct task_struct *task)
+{
+    struct task_state *state = identity_state(task);
+    require(state && state->owner_refs > 0 && !state->reclaimed,
+            "creator task release must match a retained live owner exactly once");
+    if (!state || state->owner_refs <= 0 || state->reclaimed)
+        return;
+    state->owner_refs--;
+    state->owner_puts++;
+    mark_reclaim(state);
+}
+static int captured_worker_exit(struct dvb_frontend *fe, bool semheld)
+{
+    struct dvb_frontend_private *fepriv = fe->frontend_priv;
+    /* CAPTURED_WORKER_EXIT */
+}
+static void worker_enter(struct task_state *state)
+{
+    require(!state->entered && !state->exited, "worker entry occurs once before exit");
+    state->entered = true;
+    up(&active->fepriv.sem); /* First loop iteration releases start's inherited hold. */
+}
+static void worker_exit(struct task_state *state)
+{
+    require(state && state->entered && !state->exited, "exit only an entered live worker");
+    if (!state || !state->entered || state->exited)
+        return;
+    require(down_interruptible(&active->fepriv.sem) == 0,
+            "modeled worker obtains its final frontend semaphore hold");
+    require(captured_worker_exit(&active->fe, true) == 0,
+            "captured worker final-exit protocol finishes successfully");
+    state->exited = true;
+    require(state->worker_refs == 1, "worker's base task reference is released once");
+    state->worker_refs--;
+    mark_reclaim(state);
+}
+static struct task_struct *model_create(struct dvb_frontend *fe)
+{
+    require(fe == &active->fe, "create only the modeled frontend worker");
+    active->creates++;
+    if (active->fail_creation)
+        return model_error_task();
+    require(active->allocated < 4, "the deterministic task fixture remains bounded");
+    if (active->allocated >= 4)
+        return model_error_task();
+    struct task_state *state = &active->tasks[active->allocated++];
+    state->allocated = true;
+    state->worker_refs = 1;
+    return &state->identity;
+}
+static int wake_up_process(struct task_struct *task)
+{
+    struct task_state *state = identity_state(task);
+    require(state && !state->reclaimed, "wake only an existing live task identity");
+    if (!state || state->reclaimed)
+        return 0;
+    active->wakes++;
+    if (!active->defer_threadfn) {
+        worker_enter(state);
+        if (active->exit_during_wake)
+            worker_exit(state);
+    }
+    return 1;
+}
+static inline struct task_struct *model_run(struct dvb_frontend *fe)
+{
+    struct task_struct *task = model_create(fe);
+    if (task != model_error_task())
+        (void)wake_up_process(task);
+    return task;
+}
+static void model_before_stop_argument(void)
+{
+    if (!active->exit_before_stop_argument)
+        return;
+    active->exit_before_stop_argument = false;
+    for (int index = 0; index < active->allocated; index++)
+        if (active->tasks[index].entered && !active->tasks[index].exited) {
+            worker_exit(&active->tasks[index]);
+            return;
+        }
+}
+static int model_stop(struct task_struct *task)
+{
+    struct task_state *state = identity_state(task);
+    active->joins++;
+    if (!state || state->reclaimed || total_refs(state) <= 0) {
+        active->invalid_joins++;
+        require(false, "stop must not consume a NULL or reclaimed task identity");
+        return -EINVAL;
+    }
+    state->stop_refs++; /* kthread_stop's own temporary reference after valid entry. */
+    int result = 0;
+    if (!state->exited) {
+        if (!state->entered) {
+            state->exited = true;
+            require(state->worker_refs == 1, "never-entered task has one base reference");
+            state->worker_refs--;
+            result = -EINTR;
+        } else {
+            worker_exit(state);
+        }
+    }
+    state->stop_refs--;
+    mark_reclaim(state);
+    return result;
+}
+
+/* CAPTURED_FUNCTIONS */
+
+static void initialize(struct fixture *fixture)
+{
+    memset(fixture, 0, sizeof(*fixture));
+    active = fixture;
+    frontend_mutex.held = false;
+    fixture->fe.frontend_priv = &fixture->fepriv;
+    fixture->fepriv.sem.count = 1;
+    fixture->fepriv.dvbdev = &fixture->device;
+}
+static void locked_stop(void)
+{
+    mutex_lock(&active->fepriv.lifecycle_lock);
+    dvb_frontend_stop(&active->fe);
+    mutex_unlock(&active->fepriv.lifecycle_lock);
+}
+static void valid_published_slots(void)
+{
+    struct task_struct *slots[2] = { active->fepriv.thread, active->fepriv.thread_task };
+    for (int index = 0; index < 2; index++)
+        if (slots[index]) {
+            struct task_state *state = identity_state(slots[index]);
+            require(state && !state->reclaimed && total_refs(state) > 0,
+                    "published frontend task slots must never name a reclaimed identity");
+        }
+}
+static void all_reclaimed(void)
+{
+    require(!active->fepriv.thread && !active->fepriv.thread_task,
+            "stopped frontend must clear running and retained-owner slots");
+    for (int index = 0; index < active->allocated; index++) {
+        struct task_state *state = &active->tasks[index];
+        require(state->exited && state->reclaimed && total_refs(state) == 0,
+                "final stop must release all task identity references");
+        require(state->owner_gets == state->owner_puts,
+                "each creator-retained task reference must be released exactly once");
+    }
+    require(!active->invalid_joins && !active->would_block,
+            "safe lifecycle must avoid invalid joins and inherited-semaphore blocking");
+    require(!active->fepriv.lifecycle_lock.held && !frontend_mutex.held,
+            "source lifecycle wrappers must release modeled locks");
+}
+static void start_normal(void)
+{
+    require(dvb_frontend_start(&active->fe) == 0, "connected start must succeed");
+    require(active->allocated == 1 && active->tasks[0].entered,
+            "normal schedule enters the first created worker");
+    valid_published_slots();
+}
+static int early_exit_case(void)
+{
+    struct fixture fixture;
+    initialize(&fixture);
+    fixture.exit_during_wake = true;
+    require(dvb_frontend_start(&fixture.fe) == 0, "worker launch may complete after early worker exit");
+    require(fixture.tasks[0].exited && !fixture.fepriv.thread,
+            "creator must not overwrite a worker's completed exit with a stale running marker");
+    valid_published_slots();
+    locked_stop();
+    all_reclaimed();
+    return fixture.assertions ? 1 : 0;
+}
+static int stop_race_case(void)
+{
+    struct fixture fixture;
+    initialize(&fixture);
+    start_normal();
+    fixture.exit_before_stop_argument = true;
+    locked_stop();
+    require(fixture.joins == 1 && !fixture.invalid_joins,
+            "natural exit between stop guard and use must still join one retained identity");
+    all_reclaimed();
+    return fixture.assertions ? 1 : 0;
+}
+static int creation_failure_case(void)
+{
+    struct fixture fixture;
+    initialize(&fixture);
+    fixture.fail_creation = true;
+    require(dvb_frontend_start(&fixture.fe) == -ENOMEM,
+            "creation failure must preserve its original error");
+    require(!fixture.allocated && fixture.fepriv.sem.count == 1
+            && !fixture.fepriv.thread && !fixture.fepriv.thread_task,
+            "creation failure must publish no task and return start's semaphore");
+    fixture.fail_creation = false;
+    start_normal();
+    locked_stop();
+    all_reclaimed();
+    return fixture.assertions ? 1 : 0;
+}
+static int stop_case(bool before_threadfn, bool repeat)
+{
+    struct fixture fixture;
+    initialize(&fixture);
+    fixture.defer_threadfn = before_threadfn;
+    require(dvb_frontend_start(&fixture.fe) == 0, "source start must create a worker");
+    if (before_threadfn)
+        require(!fixture.tasks[0].entered && fixture.fepriv.sem.count == 0,
+                "never-entered control retains start's inherited semaphore");
+    locked_stop();
+    require(fixture.fepriv.sem.count == 1 && fixture.fe.exit != DVB_FE_DEVICE_REMOVED,
+            "connected stop must return the semaphore without permanent removal");
+    int joins = fixture.joins;
+    if (repeat) {
+        locked_stop();
+        require(fixture.joins == joins, "repeated stop must not join or drop a task twice");
+    }
+    all_reclaimed();
+    return fixture.assertions ? 1 : 0;
+}
+static int natural_exit_case(int failure)
+{
+    struct fixture fixture;
+    initialize(&fixture);
+    start_normal();
+    worker_exit(&fixture.tasks[0]);
+    require(!fixture.fepriv.thread, "natural worker exit must clear the running marker");
+    if (!failure) {
+        locked_stop();
+    } else {
+        fixture.pending_signal = failure == 1;
+        fixture.fail_creation = failure == 2;
+        int result = dvb_frontend_start(&fixture.fe);
+        require(result == (failure == 1 ? -EINTR : -ENOMEM),
+                "interrupted/failed reopen must retain its original failure result");
+        require(fixture.fe.exit == DVB_FE_NO_EXIT && fixture.fepriv.sem.count == 1,
+                "reaping a naturally exited task must not leave a connected frontend exiting");
+        all_reclaimed();
+        fixture.pending_signal = false;
+        fixture.fail_creation = false;
+        require(dvb_frontend_start(&fixture.fe) == 0,
+                "a later retry must reopen after interrupted or failed creation");
+        locked_stop();
+    }
+    all_reclaimed();
+    return fixture.assertions ? 1 : 0;
+}
+static int reopen_case(void)
+{
+    struct fixture fixture;
+    initialize(&fixture);
+    start_normal();
+    fixture.fe.exit = DVB_FE_NORMAL_EXIT;
+    require(dvb_frontend_start(&fixture.fe) == 0 && fixture.allocated == 2,
+            "connected reopen must reap an old exiting worker and create its replacement");
+    require(fixture.tasks[0].reclaimed && fixture.tasks[0].owner_refs == 0,
+            "replacement must not leak the preceding task identity");
+    valid_published_slots();
+    locked_stop();
+    all_reclaimed();
+    return fixture.assertions ? 1 : 0;
+}
+static int removed_case(bool already_removed)
+{
+    struct fixture fixture;
+    initialize(&fixture);
+    if (already_removed) {
+        fixture.fe.exit = DVB_FE_DEVICE_REMOVED;
+    } else {
+        start_normal();
+        require(dvb_unregister_frontend(&fixture.fe) == 0,
+                "permanent unregister must finish normally");
+        require(fixture.device_removes == 1 && fixture.frontend_puts == 1,
+                "permanent unregister must preserve its source cleanup accounting");
+    }
+    int allocated = fixture.allocated;
+    require(dvb_frontend_start(&fixture.fe) == -ENODEV && fixture.allocated == allocated,
+            "permanent removal must reject restart without creating another task");
+    require(fixture.fe.exit == DVB_FE_DEVICE_REMOVED && fixture.fepriv.sem.count == 1,
+            "restart rejection must preserve removal and the returned semaphore");
+    all_reclaimed();
+    return fixture.assertions ? 1 : 0;
+}
+int main(int argc, char **argv)
+{
+    if (argc != 2) return 2;
+    if (!strcmp(argv[1], "exit-inside-launch")) return early_exit_case();
+    if (!strcmp(argv[1], "exit-between-stop-check-use")) return stop_race_case();
+    if (!strcmp(argv[1], "creation-failure")) return creation_failure_case();
+    if (!strcmp(argv[1], "stop-before-threadfn")) return stop_case(true, false);
+    if (!strcmp(argv[1], "normal-stop")) return stop_case(false, false);
+    if (!strcmp(argv[1], "natural-exit-before-stop")) return natural_exit_case(0);
+    if (!strcmp(argv[1], "connected-reopen")) return reopen_case();
+    if (!strcmp(argv[1], "permanent-remove-no-restart")) return removed_case(false);
+    if (!strcmp(argv[1], "removed-before-start")) return removed_case(true);
+    if (!strcmp(argv[1], "repeated-stop")) return stop_case(false, true);
+    if (!strcmp(argv[1], "natural-exit-interrupted-reopen")) return natural_exit_case(1);
+    if (!strcmp(argv[1], "natural-exit-create-failure")) return natural_exit_case(2);
+    return 2;
+}

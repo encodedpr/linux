@@ -1,0 +1,352 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Source-based ownership contract; all allocations remain stable fixture bytes. */
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+#include <errno.h>
+
+#define EM28174_BOARD_HAUPPAUGE_WINTV_DUALHD_01595 1595
+#define container_of(pointer, type, member) ((type *)((char *)(pointer) - offsetof(type, member)))
+
+struct kref { int refs; };
+struct usb_interface { int refs; };
+struct dvb_device { int unused; };
+struct dvb_frontend_private {
+    struct dvb_device *dvbdev;
+    void (*lifetime_release)(void *);
+    void *lifetime_priv;
+};
+struct dvb_frontend;
+struct dvb_frontend {
+    struct dvb_frontend_private *frontend_priv;
+    struct { void (*release)(struct dvb_frontend *); } ops;
+};
+struct dvb_adapter { int module; };
+struct em28xx { struct kref ref; struct usb_interface *intf; int model; };
+struct em28xx_dvb {
+    struct kref ref;
+    struct em28xx *dev;
+    struct dvb_adapter adapter;
+};
+enum event { DEVICE_PUT, BACKEND_RELEASE, FEPRIV_FREE, PARENT_CALLBACK,
+             ADAPTER_FREE, DEV_PUT, DEV_FREE, INTF_PUT, MARKER_CALLBACK };
+enum failure { NO_FAILURE, REGISTER_FAILURE, HOOK_FAILURE };
+struct fixture {
+    struct dvb_frontend fe;
+    struct dvb_frontend_private fepriv;
+    struct dvb_device dvbdev;
+    struct em28xx_dvb dvb;
+    struct em28xx dev;
+    struct usb_interface intf;
+    enum failure failure;
+    int assertions, core_refs, register_calls, unregister_calls;
+    int device_puts, backend_releases, fepriv_frees, parent_callbacks;
+    int adapter_frees, dev_puts, dev_frees, intf_puts, marker_callbacks;
+    int modeled_fops_owner;
+    enum event events[32];
+    int event_count;
+    bool in_final_free;
+};
+static struct fixture *current;
+
+static void require(bool condition, const char *message)
+{
+    if (!condition) {
+        fprintf(stderr, "ASSERTION FAILED: %s\n", message);
+        current->assertions++;
+    }
+}
+static void record(enum event event)
+{
+    require(current->event_count < 32, "event trace must remain bounded");
+    if (current->event_count < 32)
+        current->events[current->event_count++] = event;
+}
+static int position(enum event event)
+{
+    for (int index = 0; index < current->event_count; index++)
+        if (current->events[index] == event)
+            return index;
+    return -1;
+}
+static void kfree(const void *pointer)
+{
+    if (pointer == &current->fepriv) {
+        current->fepriv_frees++;
+        record(FEPRIV_FREE);
+    } else if (pointer == &current->dvb) {
+        current->adapter_frees++;
+        record(ADAPTER_FREE);
+    } else if (pointer) {
+        require(false, "free only expected retained allocation identities");
+    }
+}
+static void em28xx_free_device(struct kref *ref)
+{
+    require(ref == &current->dev.ref, "release expected parent device reference");
+    current->dev_frees++;
+    record(DEV_FREE);
+}
+static void kref_get(struct kref *ref)
+{
+    require(ref->refs > 0, "retain only a live object");
+    ref->refs++;
+}
+static void kref_put(struct kref *ref, void (*release)(struct kref *))
+{
+    require(ref->refs > 0, "reference ownership must not underflow");
+    if (ref == &current->dev.ref) {
+        current->dev_puts++;
+        record(DEV_PUT);
+    } else if (ref == &current->dvb.ref && current->in_final_free) {
+        current->parent_callbacks++;
+        record(PARENT_CALLBACK);
+    }
+    if (--ref->refs == 0)
+        release(ref);
+}
+static void usb_put_intf(struct usb_interface *intf)
+{
+    require(intf == current->dev.intf && intf->refs > 0,
+            "release exactly the retained interface reference");
+    intf->refs--;
+    current->intf_puts++;
+    record(INTF_PUT);
+}
+static void dvb_device_put(struct dvb_device *device)
+{
+    require(device == &current->dvbdev, "release expected frontend device reference");
+    current->device_puts++;
+    record(DEVICE_PUT);
+}
+static void backend_release(struct dvb_frontend *fe)
+{
+    require(fe == &current->fe, "release expected embedded frontend");
+    require(!current->fepriv_frees, "backend release must precede private storage release");
+    current->backend_releases++;
+    record(BACKEND_RELEASE);
+}
+static void dvb_frontend_invoke_release(struct dvb_frontend *fe,
+                                       void (*release)(struct dvb_frontend *))
+{
+    if (release)
+        release(fe);
+}
+static void marker_callback(void *priv)
+{
+    require(priv == current, "preserve the preexisting callback argument");
+    current->marker_callbacks++;
+    record(MARKER_CALLBACK);
+}
+static void __dvb_frontend_free(struct dvb_frontend *fe);
+static void frontend_put(void)
+{
+    require(current->core_refs > 0, "modeled core frontend references must not underflow");
+    if (--current->core_refs == 0) {
+        current->in_final_free = true;
+        __dvb_frontend_free(&current->fe);
+        current->in_final_free = false;
+    }
+}
+static int dvb_register_frontend(struct dvb_adapter *adapter, struct dvb_frontend *fe)
+{
+    require(adapter == &current->dvb.adapter && fe == &current->fe,
+            "register expected adapter and frontend");
+    current->register_calls++;
+    if (current->failure == REGISTER_FAILURE)
+        return -EIO;
+    fe->frontend_priv = &current->fepriv;
+    current->core_refs = 2;
+    /* The real dvbdev.c uses adap->module as the copied frontend fops owner. */
+    current->modeled_fops_owner = adapter->module;
+    if (current->failure == HOOK_FAILURE) {
+        current->fepriv.lifetime_release = marker_callback;
+        current->fepriv.lifetime_priv = current;
+    }
+    return 0;
+}
+static int dvb_unregister_frontend(struct dvb_frontend *fe)
+{
+    require(fe == &current->fe, "unregister expected frontend");
+    current->unregister_calls++;
+    frontend_put();
+    return 0;
+}
+
+/* CAPTURED_FUNCTIONS */
+
+static void initialize(struct fixture *fixture, enum failure failure)
+{
+    memset(fixture, 0, sizeof(*fixture));
+    current = fixture;
+    fixture->failure = failure;
+    fixture->fe.ops.release = backend_release;
+    fixture->fepriv.dvbdev = &fixture->dvbdev;
+    fixture->dvb.ref.refs = 1; /* Driver extension's base ownership. */
+    fixture->dvb.dev = &fixture->dev;
+    fixture->dvb.adapter.module = 1; /* em28xx-dvb, modeled fops code owner. */
+    fixture->dev.ref.refs = 1; /* DVB allocation retains one parent ref. */
+    fixture->dev.intf = &fixture->intf;
+    fixture->dev.model = EM28174_BOARD_HAUPPAUGE_WINTV_DUALHD_01595;
+    fixture->intf.refs = 1;
+}
+static void require_final_parent(void)
+{
+    require(current->adapter_frees == 1 && current->dev_puts == 1
+            && current->dev_frees == 1 && current->intf_puts == 1,
+            "final owner must release adapter, parent and interface exactly once");
+    require(position(ADAPTER_FREE) < position(DEV_PUT)
+            && position(DEV_PUT) < position(INTF_PUT),
+            "parent destructor must preserve its saved interface through parent release");
+}
+static int api_case(const char *name)
+{
+    struct fixture fixture;
+    initialize(&fixture, NO_FAILURE);
+    fixture.fe.frontend_priv = &fixture.fepriv;
+    if (!strcmp(name, "unregistered-hook"))
+        fixture.fe.frontend_priv = NULL;
+    void (*callback)(void *) = !strcmp(name, "null-callback") ? NULL : marker_callback;
+    int result = dvb_frontend_set_lifetime(&fixture.fe, callback, &fixture);
+    if (!strcmp(name, "null-callback") || !strcmp(name, "unregistered-hook")) {
+        require(result == -EINVAL && !fixture.fepriv.lifetime_release
+                && !fixture.fepriv.lifetime_priv,
+                "invalid registration must reject without installing any hook state");
+    } else {
+        require(result == 0 && fixture.fepriv.lifetime_release == marker_callback
+                && fixture.fepriv.lifetime_priv == &fixture,
+                "registered frontend must accept one lifetime hook");
+        if (!strcmp(name, "duplicate-hook")) {
+            result = dvb_frontend_set_lifetime(&fixture.fe, em28xx_dvb_frontend_free, &fixture.dvb);
+            require(result == -EINVAL && fixture.fepriv.lifetime_release == marker_callback
+                    && fixture.fepriv.lifetime_priv == &fixture,
+                    "duplicate hook must preserve the original callback and argument");
+        }
+    }
+    return fixture.assertions ? 1 : 0;
+}
+static void complete_lifetime(struct fixture *fixture, int late_handles, bool frontend_first)
+{
+    current = fixture;
+    require(em28xx_dvb_register_frontend(&fixture->dvb, &fixture->fe) == 0,
+            "target frontend registration must succeed");
+    require(fixture->fepriv.lifetime_release == em28xx_dvb_frontend_free
+            && fixture->fepriv.lifetime_priv == &fixture->dvb && fixture->dvb.ref.refs == 2,
+            "target registration must retain exactly one parent lifetime reference");
+    require(fixture->modeled_fops_owner == fixture->dvb.adapter.module,
+            "adapter fops code ownership is a required modeled boundary");
+    fixture->core_refs += late_handles;
+    if (!frontend_first)
+        kref_put(&fixture->dvb.ref, em28xx_dvb_free);
+    frontend_put(); /* unregister base ref */
+    frontend_put(); /* detach base ref */
+    if (late_handles)
+        require(!fixture->adapter_frees && !fixture->backend_releases,
+                "retained frontend handles must defer backend and adapter destruction");
+    for (int index = 0; index < late_handles; index++)
+        frontend_put();
+    if (frontend_first) {
+        require(!fixture->adapter_frees && fixture->dvb.ref.refs == 1,
+                "extension base ownership must survive earlier frontend final release");
+        kref_put(&fixture->dvb.ref, em28xx_dvb_free);
+    }
+    require(fixture->device_puts == 1 && fixture->backend_releases == 1
+            && fixture->fepriv_frees == 1 && fixture->parent_callbacks == 1,
+            "frontend final free must release each owner exactly once");
+    require(position(BACKEND_RELEASE) < position(FEPRIV_FREE)
+            && position(FEPRIV_FREE) < position(PARENT_CALLBACK),
+            "backend release must precede fepriv free and then the parent callback");
+    require_final_parent();
+}
+static int lifetime_case(int late_handles, bool frontend_first)
+{
+    struct fixture fixture;
+    initialize(&fixture, NO_FAILURE);
+    complete_lifetime(&fixture, late_handles, frontend_first);
+    return fixture.assertions ? 1 : 0;
+}
+static int unregistered_free_case(void)
+{
+    struct fixture fixture;
+    initialize(&fixture, NO_FAILURE);
+    __dvb_frontend_free(&fixture.fe);
+    require(fixture.backend_releases == 1 && !fixture.device_puts
+            && !fixture.fepriv_frees && !fixture.parent_callbacks,
+            "unregistered frontend final free must keep its legacy backend-only contract");
+    return fixture.assertions ? 1 : 0;
+}
+static int failure_case(enum failure failure)
+{
+    struct fixture fixture;
+    initialize(&fixture, failure);
+    int result = em28xx_dvb_register_frontend(&fixture.dvb, &fixture.fe);
+    require(result == (failure == REGISTER_FAILURE ? -EIO : -EINVAL),
+            "register wrapper must preserve the actual failure result");
+    require(fixture.dvb.ref.refs == 1 && !fixture.adapter_frees,
+            "failed registration must not retain a parent lifetime reference");
+    if (failure == REGISTER_FAILURE) {
+        require(!fixture.unregister_calls && !fixture.fe.frontend_priv,
+                "failed core registration must not unregister an unregistered frontend");
+        __dvb_frontend_free(&fixture.fe); /* Caller detaches partial backend. */
+    } else {
+        require(fixture.unregister_calls == 1 && fixture.core_refs == 1,
+                "failed hook install must unregister exactly once and preserve detach ownership");
+        require(fixture.fepriv.lifetime_release == marker_callback
+                && fixture.fepriv.lifetime_priv == &fixture,
+                "hook failure must not overwrite an existing callback");
+        frontend_put(); /* Caller detaches the backend after wrapper error. */
+        require(fixture.marker_callbacks == 1 && !fixture.parent_callbacks,
+                "existing callback must survive hook-error unwind without parent-ref double put");
+    }
+    kref_put(&fixture.dvb.ref, em28xx_dvb_free);
+    require_final_parent();
+    return fixture.assertions ? 1 : 0;
+}
+static int untargeted_case(void)
+{
+    struct fixture fixture;
+    initialize(&fixture, NO_FAILURE);
+    fixture.dev.model = 0;
+    require(em28xx_dvb_register_frontend(&fixture.dvb, &fixture.fe) == 0,
+            "untargeted board registration must retain its existing success behavior");
+    require(fixture.dvb.ref.refs == 1 && !fixture.fepriv.lifetime_release,
+            "untargeted board must not acquire the target-specific lifetime hook");
+    frontend_put();
+    frontend_put();
+    kref_put(&fixture.dvb.ref, em28xx_dvb_free);
+    require_final_parent();
+    return fixture.assertions ? 1 : 0;
+}
+static int dual_case(void)
+{
+    struct fixture first, second;
+    initialize(&first, NO_FAILURE);
+    initialize(&second, NO_FAILURE);
+    second.dev.intf = &first.intf;
+    first.intf.refs = 2;
+    complete_lifetime(&second, 3, false);
+    require(first.intf.refs == 1 && !first.adapter_frees && !first.dev_frees,
+            "closing one transport instance must preserve the other and its interface owner");
+    complete_lifetime(&first, 1, false);
+    require(first.intf.refs == 0 && first.intf_puts == 1 && second.intf_puts == 1,
+            "independent transport owners must each release the shared interface once");
+    return first.assertions || second.assertions ? 1 : 0;
+}
+int main(int argc, char **argv)
+{
+    if (argc != 2) return 2;
+    if (!strcmp(argv[1], "install-hook") || !strcmp(argv[1], "null-callback")
+        || !strcmp(argv[1], "unregistered-hook") || !strcmp(argv[1], "duplicate-hook"))
+        return api_case(argv[1]);
+    if (!strcmp(argv[1], "final-order-zero")) return lifetime_case(0, false);
+    if (!strcmp(argv[1], "final-order-one")) return lifetime_case(1, false);
+    if (!strcmp(argv[1], "final-order-multiple")) return lifetime_case(3, false);
+    if (!strcmp(argv[1], "frontend-before-parent")) return lifetime_case(1, true);
+    if (!strcmp(argv[1], "unregistered-free")) return unregistered_free_case();
+    if (!strcmp(argv[1], "register-failure")) return failure_case(REGISTER_FAILURE);
+    if (!strcmp(argv[1], "hook-install-failure")) return failure_case(HOOK_FAILURE);
+    if (!strcmp(argv[1], "untargeted-board")) return untargeted_case();
+    if (!strcmp(argv[1], "independent-dual")) return dual_case();
+    return 2;
+}

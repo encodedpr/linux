@@ -1,0 +1,319 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Safe bookkeeping model: real source functions, stable fixture allocations. */
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+#include <errno.h>
+
+#define GFP_KERNEL 0
+#define I2C_MUX_LOCKED 0
+#define THIS_MODULE ((void *)1)
+#define dev_err(device, ...) ((void)0)
+#define dev_info(device, ...) ((void)0)
+#define dev_warn(device, ...) ((void)0)
+#define dbg_info(...) ((void)0)
+#define container_of(pointer, type, member) ((type *)((char *)(pointer) - offsetof(type, member)))
+
+typedef unsigned int u32;
+struct dvb_frontend;
+struct dvb_frontend_ops {
+    void (*release)(struct dvb_frontend *);
+    void *i2c_gate_ctrl;
+};
+struct dvb_frontend { struct dvb_frontend_ops ops; void *demodulator_priv; };
+struct i2c_adapter { int unused; };
+struct i2c_mux_core { void *priv; struct i2c_adapter *adapter[1]; };
+struct lgdt3306a_config {
+    bool refcounted_frontend;
+    int i2c_addr;
+    struct i2c_adapter **i2c_adapter;
+    struct dvb_frontend **fe;
+};
+struct kref { int refs; };
+struct lgdt3306a_state {
+    const struct lgdt3306a_config *cfg;
+    struct dvb_frontend frontend;
+    struct i2c_mux_core *muxc;
+    struct kref ref;
+};
+struct i2c_client {
+    struct { void *platform_data; } dev;
+    int addr;
+    struct i2c_adapter *adapter;
+    void *data;
+};
+enum failure { NO_FAILURE, MUX_ALLOC_FAILURE, MUX_ADD_FAILURE, MODULE_PIN_FAILURE };
+struct fixture {
+    struct lgdt3306a_state state;
+    struct lgdt3306a_config caller_config, copied_config;
+    struct i2c_client client;
+    struct i2c_adapter parent_adapter, tuner_adapter;
+    struct i2c_mux_core mux;
+    struct dvb_frontend *exported_fe;
+    struct i2c_adapter *exported_adapter;
+    enum failure failure;
+    int assertions, cfg_frees, state_frees, caller_cfg_frees;
+    int mux_adds, mux_removals, module_gets, module_pins;
+    int ref_inits, ref_gets, core_refs, final_callbacks;
+};
+static struct fixture *current;
+
+static void require(bool condition, const char *message)
+{
+    if (!condition) {
+        fprintf(stderr, "ASSERTION FAILED: %s\n", message);
+        current->assertions++;
+    }
+}
+static void kfree(const void *pointer)
+{
+    if (pointer == &current->state)
+        current->state_frees++;
+    else if (pointer == &current->copied_config)
+        current->cfg_frees++;
+    else if (pointer == &current->caller_config)
+        current->caller_cfg_frees++;
+    else if (pointer)
+        require(false, "only expected stable allocation identities may be released");
+}
+static inline void kref_init(struct kref *ref)
+{
+    ref->refs = 1;
+    current->ref_inits++;
+}
+static inline void kref_get(struct kref *ref)
+{
+    require(ref->refs > 0, "get must retain a live state reference");
+    ref->refs++;
+    current->ref_gets++;
+}
+static inline void kref_put(struct kref *ref, void (*release)(struct kref *))
+{
+    require(ref->refs > 0, "state references must not underflow");
+    if (--ref->refs == 0)
+        release(ref);
+}
+static inline bool try_module_get(void *module)
+{
+    require(module == THIS_MODULE, "pin the expected module identity");
+    current->module_gets++;
+    if (current->failure == MODULE_PIN_FAILURE)
+        return false;
+    current->module_pins++;
+    return true;
+}
+static void *kmemdup(const void *source, size_t size, int flags)
+{
+    (void)flags;
+    require(source == &current->caller_config && size == sizeof(current->copied_config),
+            "probe must copy its caller configuration");
+    memcpy(&current->copied_config, source, size);
+    return &current->copied_config;
+}
+static void i2c_set_clientdata(struct i2c_client *client, void *data) { client->data = data; }
+static void *i2c_get_clientdata(struct i2c_client *client) { return client->data; }
+static int lgdt3306a_select(struct i2c_mux_core *mux, u32 channel)
+{
+    (void)mux; (void)channel;
+    return 0;
+}
+static int lgdt3306a_deselect(struct i2c_mux_core *mux, u32 channel)
+{
+    (void)mux; (void)channel;
+    return 0;
+}
+static struct i2c_mux_core *i2c_mux_alloc(struct i2c_adapter *adapter, void *device,
+                                       int channels, int size, int flags,
+                                       int (*select)(struct i2c_mux_core *, u32),
+                                       int (*deselect)(struct i2c_mux_core *, u32))
+{
+    (void)device; (void)size; (void)flags; (void)select; (void)deselect;
+    require(adapter == &current->parent_adapter && channels == 1,
+            "allocate only the expected single-channel mux");
+    return current->failure == MUX_ALLOC_FAILURE ? NULL : &current->mux;
+}
+static int i2c_mux_add_adapter(struct i2c_mux_core *mux, int force, int channel)
+{
+    (void)force; (void)channel;
+    require(mux == &current->mux, "register the expected mux adapter");
+    if (current->failure == MUX_ADD_FAILURE)
+        return -EINVAL;
+    current->mux_adds++;
+    return 0;
+}
+static void i2c_mux_del_adapters(struct i2c_mux_core *mux)
+{
+    require(mux == &current->mux, "remove the expected mux");
+    current->mux_removals++;
+}
+static void lgdt3306a_release(struct dvb_frontend *fe);
+static struct dvb_frontend *lgdt3306a_attach(const struct lgdt3306a_config *config,
+                                          struct i2c_adapter *adapter)
+{
+    /* Hardware detection is outside this isolated ownership check. */
+    require(config == &current->copied_config && adapter == &current->parent_adapter,
+            "probe must attach using its copied configuration and parent adapter");
+    current->state.cfg = config;
+    current->state.frontend.demodulator_priv = &current->state;
+    current->state.frontend.ops.release = lgdt3306a_release;
+    return &current->state.frontend;
+}
+
+/* CAPTURED_FUNCTIONS */
+
+static void initialize(struct fixture *fixture, enum failure failure)
+{
+    memset(fixture, 0, sizeof(*fixture));
+    current = fixture;
+    fixture->failure = failure;
+    fixture->caller_config.refcounted_frontend = true;
+    fixture->caller_config.fe = &fixture->exported_fe;
+    fixture->caller_config.i2c_adapter = &fixture->exported_adapter;
+    fixture->client.dev.platform_data = &fixture->caller_config;
+    fixture->client.addr = 0x59;
+    fixture->client.adapter = &fixture->parent_adapter;
+    fixture->mux.adapter[0] = &fixture->tuner_adapter;
+}
+static void frontend_put(void)
+{
+    require(current->core_refs > 0, "modeled core frontend references must not underflow");
+    if (--current->core_refs == 0) {
+        void (*release)(struct dvb_frontend *) = current->state.frontend.ops.release;
+        if (release) {
+            current->final_callbacks++;
+            release(&current->state.frontend);
+#ifdef CONFIG_MEDIA_ATTACH
+            require(current->module_pins > 0,
+                    "dvb_detach must balance a deliberately retained callback module pin");
+            current->module_pins--;
+#endif
+        }
+    }
+}
+static void require_destroyed_once(void)
+{
+    require(current->state_frees == 1 && current->cfg_frees == 1,
+            "final owner must release state and owned copied configuration exactly once");
+    require(current->caller_cfg_frees == 0, "caller configuration must remain caller-owned");
+    require(current->module_pins == 0, "all callback module pins must be balanced");
+}
+static int lifetime_case(int open_handles, bool close_first)
+{
+    struct fixture fixture;
+    initialize(&fixture, NO_FAILURE);
+    int result = lgdt3306a_probe(&fixture.client);
+    require(result == 0 && fixture.exported_fe == &fixture.state.frontend
+            && fixture.exported_adapter == &fixture.tuner_adapter,
+            "successful probe must expose the expected frontend and tuner adapter");
+    fixture.core_refs = 2 + open_handles;
+    frontend_put();
+    frontend_put();
+    if (close_first)
+        for (int index = 0; index < open_handles; index++)
+            frontend_put();
+    require(!fixture.state_frees && !fixture.cfg_frees,
+            "I2C binding must retain state even after all frontend owners are released");
+    lgdt3306a_remove(&fixture.client);
+    require(fixture.mux_removals == 1, "I2C removal must delete the mux promptly and once");
+    if (!close_first && open_handles) {
+        require(!fixture.state_frees,
+                "I2C removal must preserve the embedded frontend for outstanding handles");
+        for (int index = 0; index < open_handles; index++)
+            frontend_put();
+    }
+    require_destroyed_once();
+    require(fixture.final_callbacks <= 1, "frontend final callback must run at most once");
+    if (fixture.ref_inits)
+        require(fixture.final_callbacks == 1,
+                "I2C frontend ownership must be released by exactly one final callback");
+    return fixture.assertions ? 1 : 0;
+}
+static int legacy_case(void)
+{
+    struct fixture fixture;
+    initialize(&fixture, NO_FAILURE);
+    fixture.state.cfg = &fixture.caller_config;
+    fixture.state.frontend.demodulator_priv = &fixture.state;
+    lgdt3306a_release(&fixture.state.frontend);
+    require(fixture.state_frees == 1, "legacy release must free its state once");
+    require(!fixture.cfg_frees && !fixture.caller_cfg_frees,
+            "legacy release must not free caller-owned configuration");
+    require(!fixture.ref_inits && !fixture.module_pins,
+            "legacy release must keep its separate direct-attach ownership contract");
+    return fixture.assertions ? 1 : 0;
+}
+static int failure_case(enum failure failure)
+{
+    struct fixture fixture;
+    initialize(&fixture, failure);
+    int result = lgdt3306a_probe(&fixture.client);
+    require(result < 0, "modeled fallible setup must report failure");
+    require(!fixture.exported_fe && !fixture.exported_adapter,
+            "failed probe must not publish frontend or tuner adapter outputs");
+    require(fixture.state_frees == 1 && fixture.cfg_frees == 1,
+            "failed probe must release partial state and copied configuration once");
+    require(!fixture.ref_inits && !fixture.ref_gets && !fixture.module_pins,
+            "failed probe must not leave lifetime references or module pins");
+    if (failure == MODULE_PIN_FAILURE)
+        require(fixture.mux_adds == 1 && fixture.mux_removals == 1,
+                "module-pin failure must remove its already-created mux adapter");
+    return fixture.assertions ? 1 : 0;
+}
+static int legacy_i2c_case(bool pin_unavailable, bool remove_without_frontend_callback)
+{
+    struct fixture fixture;
+    initialize(&fixture, pin_unavailable ? MODULE_PIN_FAILURE : NO_FAILURE);
+    fixture.caller_config.refcounted_frontend = false;
+    int result = lgdt3306a_probe(&fixture.client);
+    require(result == 0,
+            "legacy I2C caller must probe without requiring an optional frontend callback pin");
+    if (result)
+        return fixture.assertions ? 1 : 0;
+    require(fixture.state.frontend.ops.release == NULL,
+            "legacy I2C caller must keep the release-NULL ownership contract");
+    require(!fixture.module_gets && !fixture.module_pins,
+            "legacy I2C caller must not acquire a frontend callback module pin");
+    if (remove_without_frontend_callback) {
+        /* Legacy clients could remove an unattached/unregistered I2C frontend. */
+        lgdt3306a_remove(&fixture.client);
+        require(fixture.state_frees == 1 && fixture.cfg_frees == 1,
+                "legacy I2C remove must free owned storage without a frontend callback");
+        require(fixture.mux_removals == 1 && !fixture.module_pins,
+                "legacy I2C removal must promptly release its mux with no module pin");
+    }
+    return fixture.assertions ? 1 : 0;
+}
+static int legacy_i2c_failure_case(enum failure failure)
+{
+    struct fixture fixture;
+    initialize(&fixture, failure);
+    fixture.caller_config.refcounted_frontend = false;
+    int result = lgdt3306a_probe(&fixture.client);
+    require(result < 0 && !fixture.exported_fe && !fixture.exported_adapter,
+            "legacy failed probe must not publish partial frontend outputs");
+    require(fixture.state_frees == 1 && fixture.cfg_frees == 1,
+            "legacy failed probe must free partial state and copied configuration once");
+    require(!fixture.ref_inits && !fixture.ref_gets && !fixture.module_gets && !fixture.module_pins,
+            "legacy probe failures must not create frontend owners or module pins");
+    return fixture.assertions ? 1 : 0;
+}
+int main(int argc, char **argv)
+{
+    if (argc != 2) return 2;
+    if (!strcmp(argv[1], "remove-close-zero")) return lifetime_case(0, false);
+    if (!strcmp(argv[1], "remove-close-one")) return lifetime_case(1, false);
+    if (!strcmp(argv[1], "remove-close-multiple")) return lifetime_case(3, false);
+    if (!strcmp(argv[1], "close-remove-one")) return lifetime_case(1, true);
+    if (!strcmp(argv[1], "close-remove-multiple")) return lifetime_case(3, true);
+    if (!strcmp(argv[1], "legacy-release")) return legacy_case();
+    if (!strcmp(argv[1], "mux-alloc-failure")) return failure_case(MUX_ALLOC_FAILURE);
+    if (!strcmp(argv[1], "mux-add-failure")) return failure_case(MUX_ADD_FAILURE);
+    if (!strcmp(argv[1], "module-pin-failure")) return failure_case(MODULE_PIN_FAILURE);
+    if (!strcmp(argv[1], "legacy-i2c-no-module-pin")) return legacy_i2c_case(false, false);
+    if (!strcmp(argv[1], "legacy-i2c-remove")) return legacy_i2c_case(false, true);
+    if (!strcmp(argv[1], "legacy-i2c-pin-unavailable")) return legacy_i2c_case(true, true);
+    if (!strcmp(argv[1], "legacy-i2c-mux-alloc-failure")) return legacy_i2c_failure_case(MUX_ALLOC_FAILURE);
+    if (!strcmp(argv[1], "legacy-i2c-mux-add-failure")) return legacy_i2c_failure_case(MUX_ADD_FAILURE);
+    return 2;
+}

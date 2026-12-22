@@ -1,0 +1,5 @@
+0001-prerequisite-em28xx-unwind.patch
+0002-dvb-core-synchronize-removal.patch
+0003-lgdt3306a-optional-storage-ownership.patch
+0004-em28xx-retain-late-frontend-storage.patch
+0005-em28xx-reject-disconnected-transfers.patch

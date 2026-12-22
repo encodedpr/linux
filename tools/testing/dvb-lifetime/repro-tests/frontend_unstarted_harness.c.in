@@ -1,0 +1,261 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Native userspace ownership model. No real threads, waits, frees, or device I/O. */
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#include <errno.h>
+
+#define DVB_FE_NO_EXIT 0
+#define DVB_FE_NORMAL_EXIT 1
+#define DVB_FE_DEVICE_REMOVED 2
+#define DVB_FE_DEVICE_RESUME 3
+#define FESTATE_IDLE 0
+#define dev_dbg(device, ...) ((void)0)
+#define dev_warn(device, ...) ((void)0)
+#define mb() ((void)0)
+#define current ((void *)0)
+#define IS_ERR(pointer) false
+#define PTR_ERR(pointer) (-EIO)
+#define kthread_run(function, frontend, ...) stub_kthread_run(frontend)
+#define kthread_create(function, frontend, ...) stub_kthread_run(frontend)
+#define READ_ONCE(value) (value)
+#define WRITE_ONCE(value, new_value) ((value) = (new_value))
+#define cmpxchg(pointer, old_value, new_value) stub_cmpxchg(pointer, old_value, new_value)
+#define lockdep_assert_held(lock) require((lock)->held, "source internal lifecycle lock must be held")
+
+struct semaphore { int count; };
+struct mutex { bool held; };
+struct task_struct { int identity; int owner_refs; };
+struct dvb_device { int unused; };
+struct dvb_frontend_private {
+    struct semaphore sem;
+    struct mutex lifecycle_lock;
+    struct task_struct *thread;
+    struct task_struct *thread_task;
+    struct dvb_device *dvbdev;
+    int state;
+    struct { int wait_queue; } events;
+};
+struct dvb_frontend { struct dvb_frontend_private *frontend_priv; int exit; };
+struct fixture {
+    struct dvb_frontend fe;
+    struct dvb_frontend_private fepriv;
+    struct dvb_device device;
+    struct task_struct workers[2];
+    bool worker_entered, reader_waiting;
+    int assertions, starts, stops, inherited_releases, reader_wakes;
+    int would_block, device_removes, frontend_puts;
+};
+static struct fixture *active;
+static struct mutex frontend_mutex;
+
+static void require(bool condition, const char *message)
+{
+    if (!condition) {
+        fprintf(stderr, "ASSERTION FAILED: %s\n", message);
+        active->assertions++;
+    }
+}
+static int down_interruptible(struct semaphore *sem)
+{
+    if (!sem->count) {
+        active->would_block++;
+        return -EINTR; /* Bounded model; no signal or wait is actually performed. */
+    }
+    require(sem->count == 1, "modeled semaphore must retain a single permit");
+    sem->count--;
+    return 0;
+}
+static void down(struct semaphore *sem)
+{
+    if (!sem->count) {
+        active->would_block++;
+        return; /* Source continuation is instrumented, not a real completion claim. */
+    }
+    require(sem->count == 1, "modeled uninterruptible acquisition has one permit");
+    sem->count--;
+}
+static void up(struct semaphore *sem)
+{
+    require(sem->count == 0, "permit release must not over-increment the semaphore");
+    sem->count++;
+    active->inherited_releases++;
+    if (active->reader_waiting) {
+        active->reader_waiting = false;
+        active->reader_wakes++;
+    }
+}
+static inline void sema_init(struct semaphore *sem, int value)
+{
+    /* Resetting does not model waking a reader queued on the inherited lock. */
+    sem->count = value;
+}
+static void mutex_lock(struct mutex *mutex)
+{
+    require(!mutex->held, "modeled mutex acquisition must not recurse");
+    mutex->held = true;
+}
+static void mutex_unlock(struct mutex *mutex)
+{
+    require(mutex->held, "modeled mutex release must balance acquisition");
+    mutex->held = false;
+}
+static bool signal_pending(void *task) { (void)task; return false; }
+static inline void wake_up_interruptible(int *queue) { (void)queue; }
+static inline int stub_cmpxchg(int *pointer, int old_value, int new_value)
+{
+    int previous = *pointer;
+    if (previous == old_value) *pointer = new_value;
+    return previous;
+}
+static inline void get_task_struct(struct task_struct *task)
+{
+    require(task->owner_refs == 0, "take exactly one driver-owned task reference");
+    task->owner_refs++;
+}
+static inline void put_task_struct(struct task_struct *task)
+{
+    require(task->owner_refs == 1, "drop exactly one driver-owned task reference after join");
+    task->owner_refs--;
+}
+static inline int wake_up_process(struct task_struct *task)
+{
+    require(task == active->fepriv.thread_task && task == active->fepriv.thread,
+            "publish owner and marker before waking the new task");
+    require(task->owner_refs == 1, "task must be retained before it becomes runnable");
+    return 1;
+}
+static struct task_struct *stub_kthread_run(struct dvb_frontend *fe)
+{
+    require(fe == &active->fe && active->starts < 2,
+            "start only the bounded modeled frontend workers");
+    int index = active->starts < 2 ? active->starts : 1;
+    active->starts++;
+    active->worker_entered = false;
+    return &active->workers[index];
+}
+static int kthread_stop(struct task_struct *worker)
+{
+    require(worker == active->fepriv.thread, "stop only the currently published worker");
+    active->stops++;
+    if (!active->worker_entered)
+        return -EINTR; /* Kernel may stop a new task without invoking its threadfn. */
+    /* A normally entered worker performs its existing semaphore exit protocol. */
+    require(down_interruptible(&active->fepriv.sem) == 0,
+            "normal worker exit must acquire its already-released permit");
+    if (active->fe.exit != DVB_FE_DEVICE_REMOVED)
+        active->fe.exit = DVB_FE_NO_EXIT;
+    active->fepriv.thread = NULL;
+    up(&active->fepriv.sem);
+    active->worker_entered = false;
+    return 0;
+}
+static void dvb_remove_device(struct dvb_device *device)
+{
+    require(device == &active->device, "remove only the modeled frontend device");
+    active->device_removes++;
+}
+static void dvb_frontend_put(struct dvb_frontend *fe)
+{
+    require(fe == &active->fe, "put only the modeled frontend reference");
+    active->frontend_puts++;
+}
+
+/* CAPTURED_FUNCTIONS */
+
+static void locked_stop(void)
+{
+    mutex_lock(&active->fepriv.lifecycle_lock);
+    dvb_frontend_stop(&active->fe);
+    mutex_unlock(&active->fepriv.lifecycle_lock);
+}
+
+static void initialize(struct fixture *fixture)
+{
+    memset(fixture, 0, sizeof(*fixture));
+    active = fixture;
+    frontend_mutex.held = false;
+    fixture->fe.frontend_priv = &fixture->fepriv;
+    fixture->fepriv.sem.count = 1;
+    fixture->fepriv.dvbdev = &fixture->device;
+    require(dvb_frontend_start(&fixture->fe) == 0,
+            "initial source start must create the modeled worker successfully");
+    require(fixture->starts == 1 && fixture->fepriv.sem.count == 0
+            && fixture->fepriv.thread == &fixture->workers[0],
+            "successful start must publish a worker with its inherited semaphore held");
+}
+static void let_worker_enter(void)
+{
+    /* First worker-loop iteration hands back start's inherited semaphore. */
+    active->worker_entered = true;
+    up(&active->fepriv.sem);
+}
+static int stop_case(bool entered)
+{
+    struct fixture fixture;
+    initialize(&fixture);
+    if (entered)
+        let_worker_enter();
+    fixture.reader_waiting = true;
+    locked_stop();
+    require(fixture.fepriv.sem.count == 1,
+            "stop must return the inherited permit even when threadfn never ran");
+    require(!fixture.fepriv.thread,
+            "stop-before-threadfn must clear the stale published worker pointer");
+    require(!fixture.fepriv.thread_task && !fixture.workers[0].owner_refs,
+            "stop must release the retained task owner after joining");
+    require(fixture.reader_wakes == 1,
+            "returning the inherited permit must wake a modeled queued reader");
+    require(fixture.would_block == 0,
+            "normal and never-entered stop must avoid a blocked semaphore acquisition");
+    return fixture.assertions ? 1 : 0;
+}
+static int unregister_case(bool entered)
+{
+    struct fixture fixture;
+    initialize(&fixture);
+    if (entered)
+        let_worker_enter();
+    (void)dvb_unregister_frontend(&fixture.fe);
+    require(fixture.would_block == 0,
+            "unregister must not wait forever on a permit inherited by a never-run worker");
+    require(!fixture.fepriv.thread,
+            "unregister must leave no stopped worker pointer published");
+    require(!fixture.fepriv.thread_task && !fixture.workers[0].owner_refs,
+            "unregister must balance the retained task owner");
+    require(!frontend_mutex.held && !fixture.fepriv.lifecycle_lock.held,
+            "bounded source path must release its modeled lifecycle locks");
+    return fixture.assertions ? 1 : 0;
+}
+static int restart_case(bool entered)
+{
+    struct fixture fixture;
+    initialize(&fixture);
+    if (entered)
+        let_worker_enter();
+    fixture.fe.exit = DVB_FE_NORMAL_EXIT;
+    int result = dvb_frontend_start(&fixture.fe);
+    require(result == 0 && fixture.starts == 2 && fixture.stops == 1,
+            "connected restart must replace even a worker that stopped before threadfn");
+    require(fixture.would_block == 0,
+            "restart must not block on an unreturned inherited permit");
+    require(fixture.fepriv.thread == &fixture.workers[1]
+            && fixture.fe.exit == DVB_FE_NO_EXIT && fixture.fepriv.sem.count == 0,
+            "replacement worker must inherit one permit and preserve connected state");
+    require(!fixture.workers[0].owner_refs,
+            "restart must release the previous joined task reference");
+    require(!fixture.fepriv.lifecycle_lock.held,
+            "restart source wrapper must release its modeled lifecycle lock");
+    return fixture.assertions ? 1 : 0;
+}
+int main(int argc, char **argv)
+{
+    if (argc != 2) return 2;
+    if (!strcmp(argv[1], "aborted-stop")) return stop_case(false);
+    if (!strcmp(argv[1], "aborted-unregister")) return unregister_case(false);
+    if (!strcmp(argv[1], "aborted-restart")) return restart_case(false);
+    if (!strcmp(argv[1], "entered-stop")) return stop_case(true);
+    if (!strcmp(argv[1], "entered-unregister")) return unregister_case(true);
+    if (!strcmp(argv[1], "entered-restart")) return restart_case(true);
+    return 2;
+}

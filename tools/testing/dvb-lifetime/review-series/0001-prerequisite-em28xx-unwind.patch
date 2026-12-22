@@ -1,0 +1,30 @@
+From: Original author: Guangshuo Li (identity to refresh)
+Subject: [RFC PATCH 1/5] media: em28xx: Fix potential frontend leak on registration failure
+
+Prerequisite already submitted by Guangshuo Li. This review copy
+reconstructs that small delta against the pinned comparison base; it is
+not newly authored lifetime work. Refresh the original message, exact
+author identity and original certification before including it in a sent
+series.
+
+Unregister frontend 0 when registration of frontend 1 fails. The target
+lifetime conversion relies on balancing every successful registration.
+
+Link: https://lkml.rescloud.iu.edu/hypermail/linux/kernel/2611.2/01806.html
+
+---
+drivers/media/usb/em28xx/em28xx-dvb.c
+
+diff --git a/drivers/media/usb/em28xx/em28xx-dvb.c b/drivers/media/usb/em28xx/em28xx-dvb.c
+--- a/drivers/media/usb/em28xx/em28xx-dvb.c
++++ b/drivers/media/usb/em28xx/em28xx-dvb.c
+@@ -1115,8 +1115,8 @@
+ fail_dmx:
+ 	if (dvb->fe[1])
+ 		dvb_unregister_frontend(dvb->fe[1]);
++fail_frontend1:
+ 	dvb_unregister_frontend(dvb->fe[0]);
+-fail_frontend1:
+ 	if (dvb->fe[1])
+ 		dvb_frontend_detach(dvb->fe[1]);
+ fail_frontend0:

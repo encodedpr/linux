@@ -1,0 +1,173 @@
+{
+  "format_version": 1,
+  "base_repository": "torvalds/linux",
+  "base_commit": "b3b75d4f18c4fe2f2be3cb718095483d46330808",
+  "status": "review package; compile, ABI, exact-helper models and style verified; unsigned RFC; hardware unvalidated",
+  "patch_manifest": "review-series/MANIFEST.json",
+  "predecessor_model_validation": {
+    "result": "pass",
+    "scenarios": 80,
+    "compiler": "native GCC 16.2.1",
+    "flags": [
+      "-std=c11",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "-O0"
+    ],
+    "frontend_source_sha256": "e658ecf0b518794074e0f7b5d4aff8ba8059a9b436111a8fcba5701c39de8984",
+    "retained_receipt_sha256": "2e7f608fadf0805e8fd3596a3360808346681274f77c2016321eda4dfe409a3a",
+    "source_unchanged": true,
+    "snapshot_unchanged": true,
+    "helpers_unchanged": true,
+    "evidence_included": false
+  },
+  "helper_sha256": {
+    "repro-tests/core_parent_checks.py": "07957afd940e692ecb3042bb42430295f415b078b42b3472b5c4a84f3952b269",
+    "repro-tests/core_parent_harness.c.in": "11db21abf812d245ad7096b967a133c27fff0a5fc8f4b574d41c7eb6b9395d34",
+    "repro-tests/frontend_state_checks.py": "1dab014a8742d32a43d3a28815ae09022725c2ac9deae9b30ab9085c8676b89f",
+    "repro-tests/frontend_state_harness.c.in": "32d276ad63020cc4bb9b7f68b3a4aa8608612b2cbc8d685a36a74eb973015902",
+    "repro-tests/frontend_unstarted_checks.py": "8b8aa1213e27a4897d91e325eaf52e3f73a5abb0d12fbd9a93ec54c452996d21",
+    "repro-tests/frontend_unstarted_harness.c.in": "afd796fd14f64812582f060acfcea624f7372fdaa816c02f444868dde8aa69f0",
+    "repro-tests/lgdt_optin_checks.py": "da0d96bca4dde4c95c418be861791ba635a036b341a2d923a81225f6e853c82d",
+    "repro-tests/lgdt_optin_harness.c.in": "b1571b48f427bbbc0fbe8b85e9adca41926aa52c6a62c493f5743bd13a0d584b",
+    "repro-tests/run_tests.py": "5934ffaa61f4ffad3f12f48a8d9be5efde20abc7e1ddcdae2b6bef05c8a354a1",
+    "repro-tests/upstream_lifecycle_checks.py": "3d6cd6c048cc73dc08be8cb73b19f30dec77a91a13dc13a02e25fd8cb32c129d",
+    "repro-tests/upstream_lifecycle_harness.c.in": "8eb68b87ed32d3092d93bfa4dea3ad9affc151121249600eba969f929c9b8233",
+    "publication-tests/frontend_publication_checks.py": "d4bc5862d1f34bbcf4d92c5186fe9613c14a1ced6dbf76bae600962d60bb950d",
+    "publication-tests/frontend_publication_harness.c.in": "81da04f771641dc1b0d12c59538d6e7c64005ed1314efae68b5e6c622df628c2"
+  },
+  "helper_predecessors_and_packaging_changes": {
+    "repro-tests/core_parent_checks.py": {
+      "predecessor_sha256": "fa2f4f2fbb38851e6554e2cfe2bf0c48cf18bd795e419e84269351a76d64ff18",
+      "staged_sha256": "07957afd940e692ecb3042bb42430295f415b078b42b3472b5c4a84f3952b269",
+      "changes": [
+        "replace build-host name in docstring",
+        "add test-local SPDX identifier; existing content and attribution retained"
+      ]
+    },
+    "repro-tests/core_parent_harness.c.in": {
+      "predecessor_sha256": "16e17e0fcb862ebb757b382f6c06e9184c035d37ef180434747df1e1a03626f1",
+      "staged_sha256": "11db21abf812d245ad7096b967a133c27fff0a5fc8f4b574d41c7eb6b9395d34",
+      "changes": [
+        "add test-local SPDX identifier; existing content and attribution retained"
+      ]
+    },
+    "repro-tests/frontend_state_checks.py": {
+      "predecessor_sha256": "8e9e4db165ecc013aa450b8c4a790b6b629bd4805979791833504209c209a461",
+      "staged_sha256": "1dab014a8742d32a43d3a28815ae09022725c2ac9deae9b30ab9085c8676b89f",
+      "changes": [
+        "replace build-host name in docstring",
+        "add test-local SPDX identifier; existing content and attribution retained"
+      ]
+    },
+    "repro-tests/frontend_state_harness.c.in": {
+      "predecessor_sha256": "f9aa5afaa1928d8815d59fdb91738baf6f3aea9803e300255af7e588cfe36fd6",
+      "staged_sha256": "32d276ad63020cc4bb9b7f68b3a4aa8608612b2cbc8d685a36a74eb973015902",
+      "changes": [
+        "add test-local SPDX identifier; existing content and attribution retained"
+      ]
+    },
+    "repro-tests/frontend_unstarted_checks.py": {
+      "predecessor_sha256": "e624a09ef8b4e8754dfdbc8378df88f32ca63bd1b288ef94cf22048539493783",
+      "staged_sha256": "8b8aa1213e27a4897d91e325eaf52e3f73a5abb0d12fbd9a93ec54c452996d21",
+      "changes": [
+        "add test-local SPDX identifier; existing content and attribution retained"
+      ]
+    },
+    "repro-tests/frontend_unstarted_harness.c.in": {
+      "predecessor_sha256": "a43db6877c03cc1c7fe6d3de7fc74c8504f6cd58b741b82748b0915da0487fae",
+      "staged_sha256": "afd796fd14f64812582f060acfcea624f7372fdaa816c02f444868dde8aa69f0",
+      "changes": [
+        "add test-local SPDX identifier; existing content and attribution retained"
+      ]
+    },
+    "repro-tests/lgdt_optin_checks.py": {
+      "predecessor_sha256": "596e70b68fa4707648ff3fb9806eeb05a91cefe286519ce40d7a7413868efd21",
+      "staged_sha256": "da0d96bca4dde4c95c418be861791ba635a036b341a2d923a81225f6e853c82d",
+      "changes": [
+        "add test-local SPDX identifier; existing content and attribution retained"
+      ]
+    },
+    "repro-tests/lgdt_optin_harness.c.in": {
+      "predecessor_sha256": "e6c111415ae9fd3dc5857b329eef6e1bdb98ec9ba4524bd265a2f58b995fae61",
+      "staged_sha256": "b1571b48f427bbbc0fbe8b85e9adca41926aa52c6a62c493f5743bd13a0d584b",
+      "changes": [
+        "add test-local SPDX identifier; existing content and attribution retained"
+      ]
+    },
+    "repro-tests/run_tests.py": {
+      "predecessor_sha256": "0d740fbad87975168e83d4684d228d7e1d1b877a51ae152c7f7d1bf5a6e6536c",
+      "staged_sha256": "5934ffaa61f4ffad3f12f48a8d9be5efde20abc7e1ddcdae2b6bef05c8a354a1",
+      "changes": [
+        "add test-local SPDX identifier; existing content and attribution retained"
+      ]
+    },
+    "repro-tests/upstream_lifecycle_checks.py": {
+      "predecessor_sha256": "e2944f08cbb8dab421418a3ad0d125799c3d43a10f81a375c63b391f7895578f",
+      "staged_sha256": "3d6cd6c048cc73dc08be8cb73b19f30dec77a91a13dc13a02e25fd8cb32c129d",
+      "changes": [
+        "add test-local SPDX identifier; existing content and attribution retained"
+      ]
+    },
+    "repro-tests/upstream_lifecycle_harness.c.in": {
+      "predecessor_sha256": "abdc1d1d1311921d07d8e8eb794aad596b7a5c4d3d2a14b49a8ac981d0e85771",
+      "staged_sha256": "8eb68b87ed32d3092d93bfa4dea3ad9affc151121249600eba969f929c9b8233",
+      "changes": [
+        "add test-local SPDX identifier; existing content and attribution retained"
+      ]
+    },
+    "publication-tests/frontend_publication_checks.py": {
+      "predecessor_sha256": "8b19d901fccb048796eedc062223fd6edcdcb986b06565ca89ce1fc6378a07fc",
+      "staged_sha256": "d4bc5862d1f34bbcf4d92c5186fe9613c14a1ced6dbf76bae600962d60bb950d",
+      "changes": [
+        "add test-local SPDX identifier; existing content and attribution retained"
+      ]
+    },
+    "publication-tests/frontend_publication_harness.c.in": {
+      "predecessor_sha256": "1335ea30809bfaeecbf9d34e65f2c2ae5de55b409523eb7e1c5d4336658cb868",
+      "staged_sha256": "81da04f771641dc1b0d12c59538d6e7c64005ed1314efae68b5e6c622df628c2",
+      "changes": [
+        "add test-local SPDX identifier; existing content and attribution retained"
+      ]
+    }
+  },
+  "packaging": "Explicit allowlist of top-level Python sources, C templates, package READMEs, five revised patches and series metadata. Patch bytes unchanged. Staged-only SPDX identifiers and two generic docstrings; no executable logic changes. README prose sanitized. No broad kernel source snapshot, evidence, private logs, binaries, reject files or private predecessor metadata included.",
+  "final_source_sha256": {
+    "drivers/media/dvb-core/dvb_frontend.c": "1416e75ba13ca55487354d7166420ae67e7ad50b1778f8463f7a5c86c946ed81",
+    "include/media/dvb_frontend.h": "26af3aad5bf4a5f086c33a36a4dece4c0b7234e5ece23d648909a6562c224047",
+    "drivers/media/dvb-frontends/lgdt3306a.c": "d9fa7ccb4f53e0b51108a6e46ecf01d898ecc2bfed7e4adb1fc342d34a296967",
+    "drivers/media/dvb-frontends/lgdt3306a.h": "d305c7d5e6aed17e535750c96c5436f179873c20e75173a6bf28d10ba0f65f14",
+    "drivers/media/usb/em28xx/em28xx-dvb.c": "cfca888266804679714ca395316f2c3a6d6ed136c76e2874d9e7ef37858af83c",
+    "drivers/media/usb/pvrusb2/pvrusb2-devattr.c": "5512e44a94ca68c3f6055adf7b0be872c45d4eeeb5239f5c505aaf4463a2ba75"
+  },
+  "final_validation": {
+    "status": "passed within recorded incremental-build and model boundaries",
+    "validation_file": "VALIDATION.json",
+    "sha256": "5eecad2fd6ec7d8290d6bce9403ba33bce2f009b0f017cb63f305f07be0b1c04",
+    "kernel_build_stages": 8,
+    "resolved_configurations": 3,
+    "module_abi_checks": 35,
+    "exact_staged_helper_scenarios": 80,
+    "strict_style_checks": 5,
+    "clean_from_empty_build_claimed": false,
+    "hardware_validation": "not performed"
+  },
+  "build_recipe": {
+    "file": "Dockerfile.build",
+    "sha256": "684c36de21de30248575fc50205c28e0fe3d61637f5fe9958c7b18a42d9881ef",
+    "instructions": "BUILDING.md",
+    "architecture": "AArch64",
+    "cross_compile": "aarch64-linux-gnu-",
+    "gcc_version": "12.2.0",
+    "W": 1,
+    "cpu_limit": 8,
+    "memory_limit_gib": 8,
+    "storage": "disk-backed source, output and temporary directories; preserve 30 GiB free reserve",
+    "configuration_files_included": true,
+    "image_id": "sha256:15860e1df513d4ae3596e1643e68a812ae3577e168ecb9cec1b67685c4b707c3"
+  },
+  "final_source_change_from_predecessor": "Two whitespace-only strict checkpatch corrections in frontend source; final source and exact staged-helper validation passed as recorded in VALIDATION.json.",
+  "repository": "encodedpr/linux",
+  "branch": "fix/em28xx-dvb-disconnect-lifetime"
+}

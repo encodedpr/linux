@@ -1,0 +1,159 @@
+From: Human author to confirm
+Subject: [RFC PATCH 3/5] media: lgdt3306a: allow explicit frontend storage ownership
+
+I2C removal normally frees the state embedding the frontend directly. A
+bridge that keeps open frontend handles through removal needs frontend
+storage to survive until the final frontend release.
+
+Add an opt-in I2C configuration contract with separate binding and
+frontend references. Keep the copied configuration with that storage and
+pair the release callback's module reference when MEDIA_ATTACH is
+enabled. Remove the mux promptly even while storage survives.
+
+Leave the default I2C ownership and direct-attach borrowed-config
+ownership unchanged. Zero-initialize pvrusb2's field-by-field
+configuration so the new option is deterministic there. The shared
+em28xx static configuration stays false; the following patch enables the
+option only in the corrected 01595 helper.
+
+An opted-in bridge must detach each successful probe exactly once,
+including initialization and registration failures; unregister precedes
+detach when registered. This preserves storage, not hardware or I2C
+access.
+
+Guarded probe/remove/release and failure-path models cover MEDIA_ATTACH
+on and off and legacy opt-out.
+
+---
+drivers/media/dvb-frontends/lgdt3306a.c
+drivers/media/dvb-frontends/lgdt3306a.h
+drivers/media/usb/pvrusb2/pvrusb2-devattr.c
+
+diff --git a/drivers/media/dvb-frontends/lgdt3306a.c b/drivers/media/dvb-frontends/lgdt3306a.c
+--- a/drivers/media/dvb-frontends/lgdt3306a.c
++++ b/drivers/media/dvb-frontends/lgdt3306a.c
+@@ -15,6 +15,7 @@
+ #include <linux/int_log.h>
+ #include "lgdt3306a.h"
+ #include <linux/i2c-mux.h>
++#include <linux/kref.h>
+ 
+ 
+ static int debug;
+@@ -71,6 +72,7 @@
+ 	u32 snr;
+ 
+ 	struct i2c_mux_core *muxc;
++	struct kref ref;
+ };
+ 
+ /*
+@@ -1787,6 +1789,23 @@
+ 
+ 	dbg_info("\n");
+ 	kfree(state);
++}
++
++/* The I2C binding and DVB frontend own separate references to this state. */
++static void lgdt3306a_free_state(struct kref *ref)
++{
++	struct lgdt3306a_state *state =
++		container_of(ref, struct lgdt3306a_state, ref);
++
++	kfree(state->cfg);
++	kfree(state);
++}
++
++static void lgdt3306a_release_i2c(struct dvb_frontend *fe)
++{
++	struct lgdt3306a_state *state = fe->demodulator_priv;
++
++	kref_put(&state->ref, lgdt3306a_free_state);
+ }
+ 
+ static const struct dvb_frontend_ops lgdt3306a_ops;
+@@ -2212,6 +2231,19 @@
+ 	if (ret)
+ 		goto err_kfree;
+ 
++	if (config->refcounted_frontend) {
++#ifdef CONFIG_MEDIA_ATTACH
++		/* Core release balances this pin with dvb_detach(). */
++		if (!try_module_get(THIS_MODULE)) {
++			ret = -ENODEV;
++			goto err_mux;
++		}
++#endif
++		kref_init(&state->ref);
++		kref_get(&state->ref);
++		state->frontend.ops.release = lgdt3306a_release_i2c;
++	}
++
+ 	/* create dvb_frontend */
+ 	fe->ops.i2c_gate_ctrl = NULL;
+ 	*config->i2c_adapter = state->muxc->adapter[0];
+@@ -2221,7 +2253,12 @@
+ 
+ 	return 0;
+ 
++#ifdef CONFIG_MEDIA_ATTACH
++err_mux:
++	i2c_mux_del_adapters(state->muxc);
++#endif
+ err_kfree:
++	i2c_set_clientdata(client, NULL);
+ 	kfree(state);
+ err_fe:
+ 	kfree(config);
+@@ -2236,11 +2273,15 @@
+ 
+ 	i2c_mux_del_adapters(state->muxc);
+ 
+-	state->frontend.ops.release = NULL;
+-	state->frontend.demodulator_priv = NULL;
+-
+-	kfree(state->cfg);
+-	kfree(state);
++	i2c_set_clientdata(client, NULL);
++	if (state->cfg->refcounted_frontend) {
++		kref_put(&state->ref, lgdt3306a_free_state);
++	} else {
++		state->frontend.ops.release = NULL;
++		state->frontend.demodulator_priv = NULL;
++		kfree(state->cfg);
++		kfree(state);
++	}
+ }
+ 
+ static const struct i2c_device_id lgdt3306a_id_table[] = {
+diff --git a/drivers/media/dvb-frontends/lgdt3306a.h b/drivers/media/dvb-frontends/lgdt3306a.h
+--- a/drivers/media/dvb-frontends/lgdt3306a.h
++++ b/drivers/media/dvb-frontends/lgdt3306a.h
+@@ -51,6 +51,15 @@
+ 	/* returned by driver if using i2c bus multiplexing */
+ 	struct dvb_frontend **fe;
+ 	struct i2c_adapter **i2c_adapter;
++
++	/*
++	 * I2C probe only: keep frontend storage until its final release.
++	 * The bridge must detach every successfully attached frontend,
++	 * including probe/registration failures, after unregister if needed.
++	 * Hardware and the I2C mux still disappear at I2C removal.
++	 * Direct lgdt3306a_attach() and the default I2C mode are unchanged.
++	 */
++	bool refcounted_frontend;
+ };
+ 
+ #if IS_REACHABLE(CONFIG_DVB_LGDT3306A)
+diff --git a/drivers/media/usb/pvrusb2/pvrusb2-devattr.c b/drivers/media/usb/pvrusb2/pvrusb2-devattr.c
+--- a/drivers/media/usb/pvrusb2/pvrusb2-devattr.c
++++ b/drivers/media/usb/pvrusb2/pvrusb2-devattr.c
+@@ -580,7 +580,7 @@
+ 
+ static int pvr2_lgdt3306a_attach(struct pvr2_dvb_adapter *adap)
+ {
+-	struct lgdt3306a_config lgdt3306a_config;
++	struct lgdt3306a_config lgdt3306a_config = {};
+ 	struct i2c_adapter *adapter;
+ 
+ 	pr_debug("%s()\n", __func__);

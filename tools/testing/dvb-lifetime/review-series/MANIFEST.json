@@ -1,0 +1,92 @@
+{
+  "base_repository": "torvalds/linux",
+  "base_commit": "b3b75d4f18c4fe2f2be3cb718095483d46330808",
+  "status": "unsigned RFC review drafts; validation recorded separately; not submitted",
+  "author_certification": "not supplied; no Signed-off-by tags generated",
+  "patches": [
+    {
+      "file": "0001-prerequisite-em28xx-unwind.patch",
+      "sha256": "3bfcfca016b4bbb5de08a5ad29c063406d90345645bbdf66ddf79cc7a45d137d",
+      "subject": "[RFC PATCH 1/5] media: em28xx: Fix potential frontend leak on registration failure",
+      "changed_files": [
+        "drivers/media/usb/em28xx/em28xx-dvb.c"
+      ],
+      "after_source_sha256": {
+        "drivers/media/dvb-core/dvb_frontend.c": "ea7c99c47c9b24f265ab0d98270b5a1fd7198aeec28f7364403955f683408ee1",
+        "include/media/dvb_frontend.h": "8ad14a20692ea18e888aa9746fbf5bd97df0e7d8543067ff95672bedd39a7c87",
+        "drivers/media/dvb-frontends/lgdt3306a.c": "c1286c38c529656f449428ec850041e710a882c7ace345c0f7a28d54955a3756",
+        "drivers/media/dvb-frontends/lgdt3306a.h": "ce54d5942a86d5c91339f51bbe3e010d7406acd7069003f72292377fca94e85f",
+        "drivers/media/usb/em28xx/em28xx-dvb.c": "711cc97d3c39d40f2521a24282e1d7ead5c06976caf1467db255172cceee3c87",
+        "drivers/media/usb/pvrusb2/pvrusb2-devattr.c": "ee4ab9c37b2e6a4210eec93ab6cc95b0588a1cb551b2e7043ad4d017aa1bcd83"
+      }
+    },
+    {
+      "file": "0002-dvb-core-synchronize-removal.patch",
+      "sha256": "0c6b1b4fc3ddf05503daf9743051900304a760e762572688e87948bc1c386f06",
+      "subject": "[RFC PATCH 2/5] media: dvb-core: synchronize frontend startup and removal",
+      "changed_files": [
+        "drivers/media/dvb-core/dvb_frontend.c"
+      ],
+      "after_source_sha256": {
+        "drivers/media/dvb-core/dvb_frontend.c": "add855f9de3e73ad119e533b9b1a3dfeab6e58ea561e57a457eaabd8b4a6e14d",
+        "include/media/dvb_frontend.h": "8ad14a20692ea18e888aa9746fbf5bd97df0e7d8543067ff95672bedd39a7c87",
+        "drivers/media/dvb-frontends/lgdt3306a.c": "c1286c38c529656f449428ec850041e710a882c7ace345c0f7a28d54955a3756",
+        "drivers/media/dvb-frontends/lgdt3306a.h": "ce54d5942a86d5c91339f51bbe3e010d7406acd7069003f72292377fca94e85f",
+        "drivers/media/usb/em28xx/em28xx-dvb.c": "711cc97d3c39d40f2521a24282e1d7ead5c06976caf1467db255172cceee3c87",
+        "drivers/media/usb/pvrusb2/pvrusb2-devattr.c": "ee4ab9c37b2e6a4210eec93ab6cc95b0588a1cb551b2e7043ad4d017aa1bcd83"
+      }
+    },
+    {
+      "file": "0003-lgdt3306a-optional-storage-ownership.patch",
+      "sha256": "24cddc83946f39a662ea9b9f207e563c4d8f54e3a1564fc69925f82d3adc50a5",
+      "subject": "[RFC PATCH 3/5] media: lgdt3306a: allow explicit frontend storage ownership",
+      "changed_files": [
+        "drivers/media/dvb-frontends/lgdt3306a.c",
+        "drivers/media/dvb-frontends/lgdt3306a.h",
+        "drivers/media/usb/pvrusb2/pvrusb2-devattr.c"
+      ],
+      "after_source_sha256": {
+        "drivers/media/dvb-core/dvb_frontend.c": "add855f9de3e73ad119e533b9b1a3dfeab6e58ea561e57a457eaabd8b4a6e14d",
+        "include/media/dvb_frontend.h": "8ad14a20692ea18e888aa9746fbf5bd97df0e7d8543067ff95672bedd39a7c87",
+        "drivers/media/dvb-frontends/lgdt3306a.c": "d9fa7ccb4f53e0b51108a6e46ecf01d898ecc2bfed7e4adb1fc342d34a296967",
+        "drivers/media/dvb-frontends/lgdt3306a.h": "d305c7d5e6aed17e535750c96c5436f179873c20e75173a6bf28d10ba0f65f14",
+        "drivers/media/usb/em28xx/em28xx-dvb.c": "711cc97d3c39d40f2521a24282e1d7ead5c06976caf1467db255172cceee3c87",
+        "drivers/media/usb/pvrusb2/pvrusb2-devattr.c": "5512e44a94ca68c3f6055adf7b0be872c45d4eeeb5239f5c505aaf4463a2ba75"
+      }
+    },
+    {
+      "file": "0004-em28xx-retain-late-frontend-storage.patch",
+      "sha256": "e775ce3a7a5a79e0354b7132e32c13e33f6e494ed1977c0efec25e078abf5818",
+      "subject": "[RFC PATCH 4/5] media: em28xx: retain 01595 parent storage until final frontend free",
+      "changed_files": [
+        "drivers/media/dvb-core/dvb_frontend.c",
+        "include/media/dvb_frontend.h",
+        "drivers/media/usb/em28xx/em28xx-dvb.c"
+      ],
+      "after_source_sha256": {
+        "drivers/media/dvb-core/dvb_frontend.c": "1416e75ba13ca55487354d7166420ae67e7ad50b1778f8463f7a5c86c946ed81",
+        "include/media/dvb_frontend.h": "26af3aad5bf4a5f086c33a36a4dece4c0b7234e5ece23d648909a6562c224047",
+        "drivers/media/dvb-frontends/lgdt3306a.c": "d9fa7ccb4f53e0b51108a6e46ecf01d898ecc2bfed7e4adb1fc342d34a296967",
+        "drivers/media/dvb-frontends/lgdt3306a.h": "d305c7d5e6aed17e535750c96c5436f179873c20e75173a6bf28d10ba0f65f14",
+        "drivers/media/usb/em28xx/em28xx-dvb.c": "d3af3b23a95f5efcd8eaf7b68c6a32e32226beba624f9455abbb39a04980c08e",
+        "drivers/media/usb/pvrusb2/pvrusb2-devattr.c": "5512e44a94ca68c3f6055adf7b0be872c45d4eeeb5239f5c505aaf4463a2ba75"
+      }
+    },
+    {
+      "file": "0005-em28xx-reject-disconnected-transfers.patch",
+      "sha256": "3a8f0048195073cecdf31a99f87d25bd34ecc5de3c1743c26291794f2a6680b0",
+      "subject": "[RFC PATCH 5/5] media: em28xx: reject disconnected feeds and balance failed starts",
+      "changed_files": [
+        "drivers/media/usb/em28xx/em28xx-dvb.c"
+      ],
+      "after_source_sha256": {
+        "drivers/media/dvb-core/dvb_frontend.c": "1416e75ba13ca55487354d7166420ae67e7ad50b1778f8463f7a5c86c946ed81",
+        "include/media/dvb_frontend.h": "26af3aad5bf4a5f086c33a36a4dece4c0b7234e5ece23d648909a6562c224047",
+        "drivers/media/dvb-frontends/lgdt3306a.c": "d9fa7ccb4f53e0b51108a6e46ecf01d898ecc2bfed7e4adb1fc342d34a296967",
+        "drivers/media/dvb-frontends/lgdt3306a.h": "d305c7d5e6aed17e535750c96c5436f179873c20e75173a6bf28d10ba0f65f14",
+        "drivers/media/usb/em28xx/em28xx-dvb.c": "cfca888266804679714ca395316f2c3a6d6ed136c76e2874d9e7ef37858af83c",
+        "drivers/media/usb/pvrusb2/pvrusb2-devattr.c": "5512e44a94ca68c3f6055adf7b0be872c45d4eeeb5239f5c505aaf4463a2ba75"
+      }
+    }
+  ]
+}

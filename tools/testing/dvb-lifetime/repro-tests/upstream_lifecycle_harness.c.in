@@ -1,0 +1,384 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Guarded ownership model. No real free, kernel lock, device I/O, or threads. */
+#include <errno.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stddef.h>
+#define container_of(p, t, m) ((t *)((char *)(p) - offsetof(t, m)))
+#define READ_ONCE(x) (x)
+#define wake_up_interruptible(q) ((void)(q))
+
+#define DVB_FE_DEVICE_REMOVED 2
+#define EM28XX_DIGITAL_MODE 1
+#define dev_info(device, message) ((void)0)
+#define dev_dbg(device, message, ...) ((void)0)
+
+struct dvb_frontend;
+struct mutex { int held; };
+struct kref { int refs; };
+struct usb_interface { int unused; };
+struct semaphore { int held; };
+struct dvb_device { int unused; };
+struct dvb_frontend_private {
+    struct mutex lifecycle_lock;
+    struct semaphore sem;
+    struct dvb_device *dvbdev;
+    struct { int wait_queue; } events;
+    void (*lifetime_release)(void *);
+    void *lifetime_priv;
+};
+struct dvb_frontend_ops {
+    void (*release)(struct dvb_frontend *);
+    void (*set_voltage)(void);
+    void (*sleep)(void);
+    struct { void (*sleep)(void); } tuner_ops;
+};
+struct dvb_frontend {
+    struct dvb_frontend_ops ops;
+    void *demodulator_priv;
+    int exit;
+    int modeled_refs;
+    struct dvb_frontend_private *frontend_priv;
+};
+struct lgdt3306a_config { bool refcounted_frontend; };
+struct lgdt3306a_state {
+    const struct lgdt3306a_config *cfg;
+    void *muxc;
+    struct dvb_frontend frontend;
+    struct kref ref;
+};
+struct i2c_client { void *data; int kind; };
+struct dmx_frontend { int unused; };
+struct dmx_demux {
+    void *frontend;
+    int (*remove_frontend)(struct dmx_demux *, struct dmx_frontend *);
+};
+struct dvb_demux { void *priv; struct dmx_demux dmx; };
+struct dvb_demux_feed { struct dvb_demux *demux; };
+struct placeholder { int unused; };
+struct dvb_adapter { void *priv; };
+struct em28xx_dvb {
+    struct dvb_frontend *fe[2];
+    struct kref ref;
+    struct em28xx *dev;
+    bool disconnected;
+    struct mutex lock;
+    int nfeeds;
+    struct dvb_adapter adapter;
+    struct dvb_demux demux;
+    struct placeholder dmxdev, net;
+    struct dmx_frontend fe_mem, fe_hw;
+    bool dont_attach_fe1;
+    struct i2c_client *i2c_client_sec, *i2c_client_tuner;
+    struct i2c_client *i2c_client_demod[2];
+};
+struct em28xx {
+    bool is_audio_only;
+    struct { bool has_dvb; } board;
+    bool disconnected;
+    struct em28xx_dvb *dvb;
+    struct kref ref;
+    struct usb_interface *intf;
+};
+struct em28xx_i2c_bus { struct em28xx *dev; };
+
+/* All allocation identities are stable stack objects; frees only set flags. */
+struct fixture {
+    struct lgdt3306a_state state;
+    struct i2c_client demod;
+    struct em28xx dev;
+    struct em28xx_dvb dvb;
+    struct em28xx_i2c_bus bus;
+    struct dvb_frontend_private fepriv;
+    struct dvb_device dvbdev;
+    struct usb_interface intf;
+    int intf_puts;
+    struct lgdt3306a_config config;
+    int mux;
+    bool state_freed, config_freed, adapter_freed, parent_freed;
+    int state_frees, config_frees, adapter_frees, parent_frees;
+    int mux_removals, transfer_starts, transfer_uninits, assertions;
+    bool ioctl_inflight, device_removed_before_drain;
+    int drains;
+};
+static struct fixture *current;
+static struct mutex frontend_mutex;
+
+static void require(bool condition, const char *message)
+{
+    if (!condition) {
+        fprintf(stderr, "ASSERTION FAILED: %s\n", message);
+        current->assertions++;
+    }
+}
+static void *i2c_get_clientdata(struct i2c_client *client) { return client->data; }
+static inline void i2c_set_clientdata(struct i2c_client *client, void *data)
+{ client->data = data; }
+static inline void usb_put_intf(struct usb_interface *intf)
+{
+    require(intf == &current->intf, "release expected interface");
+    current->intf_puts++;
+}
+static void i2c_mux_del_adapters(void *mux)
+{
+    require(mux == &current->mux, "remove the expected mocked I2C mux");
+    current->mux_removals++;
+}
+static void kfree(const void *pointer)
+{
+    if (pointer == &current->state) {
+        current->state_freed = true;
+        current->state_frees++;
+    } else if (pointer == &current->config) {
+        current->config_freed = true;
+        current->config_frees++;
+    } else if (pointer == &current->dvb) {
+        current->adapter_freed = true;
+        current->adapter_frees++;
+    } else if (pointer) {
+        require(false, "only modeled allocation identities may be freed");
+    }
+}
+static void mutex_lock(struct mutex *lock)
+{
+    require(!lock->held, "mock mutex acquisition must not recurse");
+    lock->held = 1;
+}
+static void mutex_unlock(struct mutex *lock)
+{
+    require(lock->held, "mock mutex release must be balanced");
+    lock->held = 0;
+}
+static void em28xx_free_device(struct kref *ref)
+{
+    require(ref == &current->dev.ref, "release expected parent reference");
+    current->parent_freed = true;
+    current->parent_frees++;
+}
+static void kref_put(struct kref *ref, void (*release)(struct kref *))
+{
+    require(ref->refs > 0, "parent reference must not underflow");
+    if (--ref->refs == 0)
+        release(ref);
+}
+static void dvb_frontend_put_modeled(struct dvb_frontend *fe)
+{
+    require(fe->modeled_refs > 0, "frontend reference must not underflow");
+    if (--fe->modeled_refs == 0) {
+        void (*release)(void *) = fe->frontend_priv->lifetime_release;
+        void *priv = fe->frontend_priv->lifetime_priv;
+        if (fe->ops.release)
+            fe->ops.release(fe);
+        if (release)
+            release(priv);
+    }
+}
+static void dvb_frontend_put(struct dvb_frontend *fe)
+{
+    dvb_frontend_put_modeled(fe);
+}
+static int dvb_unregister_frontend(struct dvb_frontend *fe);
+static void dvb_frontend_stop(struct dvb_frontend *fe)
+{
+    /* Stop the modeled tuning thread; an independent ioctl may still run. */
+    (void)fe;
+}
+static void dvb_remove_device(struct dvb_device *device)
+{
+    require(device == &current->dvbdev, "remove expected modeled frontend device");
+    if (current->ioctl_inflight)
+        current->device_removed_before_drain = true;
+}
+/* These do not block or run an ioctl. They record the serialization contract. */
+static inline void down(struct semaphore *sem)
+{
+    sem->held = 1;
+    current->ioctl_inflight = false;
+    current->drains++;
+}
+static inline void up(struct semaphore *sem) { sem->held = 0; }
+static void dvb_frontend_detach(struct dvb_frontend *fe)
+{
+    /* Actual core contract: drop detach's base ref; open refs survive. */
+    dvb_frontend_put_modeled(fe);
+}
+static int remove_frontend(struct dmx_demux *demux, struct dmx_frontend *frontend)
+{
+    (void)demux;
+    (void)frontend;
+    return 0;
+}
+static void dvb_net_release(void *net) { (void)net; }
+static void dvb_dmxdev_release(void *dmxdev) { (void)dmxdev; }
+static void dvb_dmx_release(void *demux) { (void)demux; }
+static void dvb_unregister_adapter(struct dvb_adapter *adapter) { (void)adapter; }
+static void em28xx_uninit_usb_xfer(struct em28xx *dev, int mode)
+{
+    require(dev == &current->dev && mode == EM28XX_DIGITAL_MODE,
+            "uninitialize only the modeled digital transfer");
+    current->transfer_uninits++;
+}
+static int em28xx_start_streaming(struct em28xx_dvb *dvb)
+{
+    require(dvb == &current->dvb, "start only the modeled transfer");
+    current->transfer_starts++;
+    return 0;
+}
+static void lgdt3306a_remove(struct i2c_client *client);
+static void dvb_module_release(struct i2c_client *client)
+{
+    if (client) {
+        require(client->kind == 1, "only modeled demod client is configured");
+        lgdt3306a_remove(client);
+    }
+}
+
+/* CAPTURED_FUNCTIONS */
+
+static void initialize(struct fixture *fixture, int open_handles)
+{
+    memset(fixture, 0, sizeof(*fixture));
+    current = fixture;
+    fixture->config.refcounted_frontend = true;
+    fixture->state.cfg = &fixture->config;
+    fixture->state.muxc = &fixture->mux;
+    fixture->state.frontend.demodulator_priv = &fixture->state;
+    fixture->state.frontend.modeled_refs = 2 + open_handles;
+    fixture->state.frontend.frontend_priv = &fixture->fepriv;
+    fixture->fepriv.dvbdev = &fixture->dvbdev;
+    fixture->demod.data = &fixture->state;
+    fixture->demod.kind = 1;
+    fixture->dev.board.has_dvb = true;
+    fixture->dev.disconnected = true;
+    fixture->dev.dvb = &fixture->dvb;
+    fixture->dev.ref.refs = 2; /* USB core + DVB extension. */
+    fixture->dev.intf = &fixture->intf;
+    fixture->dvb.dev = &fixture->dev;
+#ifdef CANDIDATE
+    fixture->state.ref.refs = 2;
+    fixture->state.frontend.ops.release = lgdt3306a_release_i2c;
+    fixture->dvb.ref.refs = 2; /* extension + final frontend lifetime hook */
+    fixture->fepriv.lifetime_release = em28xx_dvb_frontend_free;
+    fixture->fepriv.lifetime_priv = &fixture->dvb;
+#endif
+    fixture->dvb.fe[0] = &fixture->state.frontend;
+    fixture->dvb.i2c_client_demod[0] = &fixture->demod;
+    fixture->dvb.demux.priv = &fixture->dvb;
+    fixture->dvb.demux.dmx.frontend = &fixture->dvb.fe_hw;
+    fixture->dvb.demux.dmx.remove_frontend = remove_frontend;
+    fixture->bus.dev = &fixture->dev;
+    fixture->dvb.adapter.priv = &fixture->bus;
+}
+
+static int demod_case(int open_handles)
+{
+    struct fixture fixture;
+    initialize(&fixture, open_handles);
+    /* Base refs have already been put by unregister/detach at this boundary. */
+    fixture.state.frontend.modeled_refs = open_handles;
+#ifdef CANDIDATE
+    fixture.fepriv.lifetime_release = NULL;
+    if (!open_handles)
+        lgdt3306a_release_i2c(&fixture.state.frontend);
+#endif
+    lgdt3306a_remove(&fixture.demod);
+    require(fixture.mux_removals == 1, "logical remove must remove the I2C mux once");
+    if (open_handles) {
+        require(!fixture.state_freed,
+                "I2C removal must retain embedded frontend storage for open owners");
+#ifdef CANDIDATE
+        for (int i = 0; i < open_handles; i++)
+            dvb_frontend_put_modeled(&fixture.state.frontend);
+        require(fixture.state_frees == 1 && fixture.config_frees == 1,
+                "final frontend close must release demod storage once");
+#endif
+    } else {
+        require(fixture.state_frees == 1 && fixture.config_frees == 1,
+                "remove without a remaining frontend owner must release storage once");
+    }
+    return fixture.assertions ? 1 : 0;
+}
+
+static int adapter_case(int open_handles)
+{
+    struct fixture fixture;
+    initialize(&fixture, open_handles);
+    int result = em28xx_dvb_fini(&fixture.dev);
+    /* Model the USB core's own put after extension teardown returns. */
+    kref_put(&fixture.dev.ref, em28xx_free_device);
+    require(result == 0, "DVB teardown must finish without a behavioral error");
+    require(fixture.state.frontend.modeled_refs == open_handles,
+            "unregister/detach must preserve outstanding frontend references");
+    require(!fixture.dvb.lock.held, "teardown must not leave a mock lock held");
+    if (open_handles) {
+        require(!fixture.adapter_freed,
+                "adapter storage must survive while frontend handles remain open");
+        require(!fixture.parent_freed,
+                "parent storage must survive while frontend handles remain open");
+#ifdef CANDIDATE
+        for (int i = 0; i < open_handles; i++)
+            dvb_frontend_put_modeled(&fixture.state.frontend);
+        require(fixture.adapter_frees == 1 && fixture.parent_frees == 1 &&
+                fixture.state_frees == 1 && fixture.intf_puts == 1,
+                "final close must release frontend, adapter, parent and interface once");
+#endif
+    } else {
+        require(fixture.adapter_frees == 1 && fixture.parent_frees == 1,
+                "teardown without open handles must destroy adapter and parent once");
+    }
+    return fixture.assertions ? 1 : 0;
+}
+
+static int feed_case(bool disconnected)
+{
+    struct fixture fixture;
+    initialize(&fixture, 0);
+    fixture.dev.disconnected = disconnected;
+    struct dvb_demux_feed feed = { .demux = &fixture.dvb.demux };
+    int result = em28xx_start_feed(&feed);
+    if (disconnected) {
+        require(result == -ENODEV, "start after disconnect must return -ENODEV");
+        require(fixture.transfer_starts == 0,
+                "start after disconnect must reject before touching transfer machinery");
+        require(fixture.dvb.nfeeds == 0,
+                "rejected disconnected start must not retain a feed count");
+    } else {
+        require(result == 1 && fixture.transfer_starts == 1 && fixture.dvb.nfeeds == 1,
+                "connected first feed must start one transfer and report one feed");
+    }
+    require(!fixture.dvb.lock.held, "feed start must release its mock lock");
+    return fixture.assertions ? 1 : 0;
+}
+
+static int core_case(bool inflight)
+{
+    struct fixture fixture;
+    initialize(&fixture, 1);
+    fixture.ioctl_inflight = inflight;
+    fixture.fepriv.sem.held = inflight;
+    int result = dvb_unregister_frontend(&fixture.state.frontend);
+    require(result == 0, "frontend unregister must finish successfully");
+    require(!fixture.ioctl_inflight,
+            "frontend unregister must return after the modeled in-flight ioctl completes");
+    require(!frontend_mutex.held, "frontend unregister must release its mock mutex");
+    return fixture.assertions ? 1 : 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 2)
+        return 2;
+    if (!strcmp(argv[1], "demod-zero")) return demod_case(0);
+    if (!strcmp(argv[1], "demod-one")) return demod_case(1);
+    if (!strcmp(argv[1], "demod-multiple")) return demod_case(3);
+    if (!strcmp(argv[1], "adapter-zero")) return adapter_case(0);
+    if (!strcmp(argv[1], "adapter-one")) return adapter_case(1);
+    if (!strcmp(argv[1], "adapter-multiple")) return adapter_case(3);
+    if (!strcmp(argv[1], "feed-connected")) return feed_case(false);
+    if (!strcmp(argv[1], "feed-disconnected")) return feed_case(true);
+    if (!strcmp(argv[1], "core-idle")) return core_case(false);
+    if (!strcmp(argv[1], "core-inflight")) return core_case(true);
+    return 2;
+}

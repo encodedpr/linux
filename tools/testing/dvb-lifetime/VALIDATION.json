@@ -1,0 +1,831 @@
+{
+  "format_version": 1,
+  "status": "recorded compile, ABI, model and style checks passed; unsigned RFC; hardware unvalidated",
+  "base_repository": "torvalds/linux",
+  "base_commit": "b3b75d4f18c4fe2f2be3cb718095483d46330808",
+  "source_sha256": {
+    "drivers/media/dvb-core/dvb_frontend.c": "1416e75ba13ca55487354d7166420ae67e7ad50b1778f8463f7a5c86c946ed81",
+    "include/media/dvb_frontend.h": "26af3aad5bf4a5f086c33a36a4dece4c0b7234e5ece23d648909a6562c224047",
+    "drivers/media/dvb-frontends/lgdt3306a.c": "d9fa7ccb4f53e0b51108a6e46ecf01d898ecc2bfed7e4adb1fc342d34a296967",
+    "drivers/media/dvb-frontends/lgdt3306a.h": "d305c7d5e6aed17e535750c96c5436f179873c20e75173a6bf28d10ba0f65f14",
+    "drivers/media/usb/em28xx/em28xx-dvb.c": "cfca888266804679714ca395316f2c3a6d6ed136c76e2874d9e7ef37858af83c",
+    "drivers/media/usb/pvrusb2/pvrusb2-devattr.c": "5512e44a94ca68c3f6055adf7b0be872c45d4eeeb5239f5c505aaf4463a2ba75"
+  },
+  "patch_sha256": {
+    "0001-prerequisite-em28xx-unwind.patch": "3bfcfca016b4bbb5de08a5ad29c063406d90345645bbdf66ddf79cc7a45d137d",
+    "0002-dvb-core-synchronize-removal.patch": "0c6b1b4fc3ddf05503daf9743051900304a760e762572688e87948bc1c386f06",
+    "0003-lgdt3306a-optional-storage-ownership.patch": "24cddc83946f39a662ea9b9f207e563c4d8f54e3a1564fc69925f82d3adc50a5",
+    "0004-em28xx-retain-late-frontend-storage.patch": "e775ce3a7a5a79e0354b7132e32c13e33f6e494ed1977c0efec25e078abf5818",
+    "0005-em28xx-reject-disconnected-transfers.patch": "3a8f0048195073cecdf31a99f87d25bd34ecc5de3c1743c26291794f2a6680b0"
+  },
+  "helper_sha256": {
+    "repro-tests/core_parent_checks.py": "07957afd940e692ecb3042bb42430295f415b078b42b3472b5c4a84f3952b269",
+    "repro-tests/core_parent_harness.c.in": "11db21abf812d245ad7096b967a133c27fff0a5fc8f4b574d41c7eb6b9395d34",
+    "repro-tests/frontend_state_checks.py": "1dab014a8742d32a43d3a28815ae09022725c2ac9deae9b30ab9085c8676b89f",
+    "repro-tests/frontend_state_harness.c.in": "32d276ad63020cc4bb9b7f68b3a4aa8608612b2cbc8d685a36a74eb973015902",
+    "repro-tests/frontend_unstarted_checks.py": "8b8aa1213e27a4897d91e325eaf52e3f73a5abb0d12fbd9a93ec54c452996d21",
+    "repro-tests/frontend_unstarted_harness.c.in": "afd796fd14f64812582f060acfcea624f7372fdaa816c02f444868dde8aa69f0",
+    "repro-tests/lgdt_optin_checks.py": "da0d96bca4dde4c95c418be861791ba635a036b341a2d923a81225f6e853c82d",
+    "repro-tests/lgdt_optin_harness.c.in": "b1571b48f427bbbc0fbe8b85e9adca41926aa52c6a62c493f5743bd13a0d584b",
+    "repro-tests/run_tests.py": "5934ffaa61f4ffad3f12f48a8d9be5efde20abc7e1ddcdae2b6bef05c8a354a1",
+    "repro-tests/upstream_lifecycle_checks.py": "3d6cd6c048cc73dc08be8cb73b19f30dec77a91a13dc13a02e25fd8cb32c129d",
+    "repro-tests/upstream_lifecycle_harness.c.in": "8eb68b87ed32d3092d93bfa4dea3ad9affc151121249600eba969f929c9b8233",
+    "publication-tests/frontend_publication_checks.py": "d4bc5862d1f34bbcf4d92c5186fe9613c14a1ced6dbf76bae600962d60bb950d",
+    "publication-tests/frontend_publication_harness.c.in": "81da04f771641dc1b0d12c59538d6e7c64005ed1314efae68b5e6c622df628c2"
+  },
+  "build": {
+    "architecture": "AArch64",
+    "execution_platform": "Linux x86_64",
+    "toolchain": "aarch64-linux-gnu-gcc (Debian 12.2.0-14) 12.2.0",
+    "image_id": "sha256:15860e1df513d4ae3596e1643e68a812ae3577e168ecb9cec1b67685c4b707c3",
+    "dockerfile_sha256": "684c36de21de30248575fc50205c28e0fe3d61637f5fe9958c7b18a42d9881ef",
+    "retained_recipe_sha256": "3f06c713eaf516f0a5344774bb523c11129c768d6d748f12c121e0833ac47af8",
+    "flags": [
+      "-j8",
+      "ARCH=arm64",
+      "CROSS_COMPILE=aarch64-linux-gnu-",
+      "W=1"
+    ],
+    "resources": {
+      "cpu_limit": 8,
+      "memory_limit_gib": 8,
+      "filesystem": "ext4",
+      "disk_backed_workspace_and_temporary_storage": true,
+      "free_space_reserve_bytes": 32212254720
+    },
+    "network": "disabled during compilation",
+    "started_utc": "2026-12-22T12:51:05.753137+00:00",
+    "completed_utc": "2026-12-22T12:54:08.553070+00:00",
+    "cache_boundary": "Incremental rebuilds reused existing outputs from the same pinned source, configurations and toolchain. All six affected source inputs were restored with fresh mtimes before rebuilding the baseline. This is not a clean-from-empty full build.",
+    "clean_from_empty_build_claimed": false,
+    "baseline_source_sha256": {
+      "drivers/media/dvb-core/dvb_frontend.c": "ea7c99c47c9b24f265ab0d98270b5a1fd7198aeec28f7364403955f683408ee1",
+      "include/media/dvb_frontend.h": "8ad14a20692ea18e888aa9746fbf5bd97df0e7d8543067ff95672bedd39a7c87",
+      "drivers/media/dvb-frontends/lgdt3306a.c": "c1286c38c529656f449428ec850041e710a882c7ace345c0f7a28d54955a3756",
+      "drivers/media/dvb-frontends/lgdt3306a.h": "ce54d5942a86d5c91339f51bbe3e010d7406acd7069003f72292377fca94e85f",
+      "drivers/media/usb/em28xx/em28xx-dvb.c": "c32dfe4e32fc646d1a78e86a345efa91563f808db96f84764942cf7cbe95daf0",
+      "drivers/media/usb/pvrusb2/pvrusb2-devattr.c": "ee4ab9c37b2e6a4210eec93ab6cc95b0588a1cb551b2e7043ad4d017aa1bcd83"
+    },
+    "configurations": [
+      {
+        "file": "configs/modules-features-on.config",
+        "sha256": "378291371122391f0e9d52254a8abfd8188ea123206ded651de6c6fb8860e0ba",
+        "required_symbols": {
+          "MODULES": "y",
+          "DVB_CORE": "m",
+          "VIDEO_DEV": "m",
+          "VIDEO_EM28XX": "m",
+          "VIDEO_EM28XX_DVB": "m",
+          "VIDEO_PVRUSB2": "m",
+          "VIDEO_PVRUSB2_DVB": "y",
+          "DVB_LGDT3306A": "m",
+          "COMPAT": "y",
+          "MEDIA_ATTACH": "y",
+          "MEDIA_CONTROLLER_DVB": "y"
+        }
+      },
+      {
+        "file": "configs/modules-features-off.config",
+        "sha256": "c0f348bd343c88901ab3f5c4fee47f293ee8100a92f318709267ca56fe4e37ea",
+        "required_symbols": {
+          "MODULES": "y",
+          "DVB_CORE": "m",
+          "VIDEO_DEV": "m",
+          "VIDEO_EM28XX": "m",
+          "VIDEO_EM28XX_DVB": "m",
+          "VIDEO_PVRUSB2": "m",
+          "VIDEO_PVRUSB2_DVB": "y",
+          "DVB_LGDT3306A": "m",
+          "COMPAT": "n",
+          "MEDIA_ATTACH": "y",
+          "MEDIA_CONTROLLER_DVB": "n"
+        }
+      },
+      {
+        "file": "configs/builtin-no-modules.config",
+        "sha256": "fe1ce51ad214ce6f66bb633e6b38ff38195f5eb3b3f832b8ec603744e9ebe317",
+        "required_symbols": {
+          "MODULES": "n",
+          "DVB_CORE": "y",
+          "VIDEO_DEV": "y",
+          "VIDEO_EM28XX": "y",
+          "VIDEO_EM28XX_DVB": "y",
+          "VIDEO_PVRUSB2": "y",
+          "VIDEO_PVRUSB2_DVB": "y",
+          "DVB_LGDT3306A": "y",
+          "COMPAT": "y",
+          "MEDIA_ATTACH": "n",
+          "MEDIA_CONTROLLER_DVB": "y"
+        }
+      }
+    ],
+    "stages": [
+      {
+        "name": "baseline",
+        "config_sha256": "378291371122391f0e9d52254a8abfd8188ea123206ded651de6c6fb8860e0ba",
+        "artifacts_sha256": {
+          "vmlinux": "3cd0e41b656992a38eb6c6c10c0228a076509a24a57d9ee9e9acbe8cf5a80bb0",
+          "kernel.config": "378291371122391f0e9d52254a8abfd8188ea123206ded651de6c6fb8860e0ba",
+          "Module.symvers": "97c7a3779d595341cfcd3ce5fa1c11e6ab88ccc55f83a4cef8e7091fea0fc10a",
+          "dvb-core.ko": "c4ca32f95f09fd4ba7bf384c0d216d334e54b5a613eb67ea8d9e63a85826836a",
+          "lgdt3306a.ko": "919ec984ad28ac1ef9fdca367512f0fb9a7a8d75fe611492b84791aa849bd6ed",
+          "em28xx.ko": "fa376b785a09a32458b5823cf57c34526fbaad2a808b71f3b689850e293f0420",
+          "em28xx-dvb.ko": "04e966744f0de11f36dba051135c6dc1f166a27c620ea3c0063444f9e7e2f69f",
+          "pvrusb2.ko": "52a514f734a719fb73b82eeca9f2a147ddb4c02bb48f0740f50f557fd89299cd"
+        },
+        "diagnostics": []
+      },
+      {
+        "name": "patch-1",
+        "config_sha256": "378291371122391f0e9d52254a8abfd8188ea123206ded651de6c6fb8860e0ba",
+        "artifacts_sha256": {
+          "vmlinux": "3cd0e41b656992a38eb6c6c10c0228a076509a24a57d9ee9e9acbe8cf5a80bb0",
+          "kernel.config": "378291371122391f0e9d52254a8abfd8188ea123206ded651de6c6fb8860e0ba",
+          "Module.symvers": "97c7a3779d595341cfcd3ce5fa1c11e6ab88ccc55f83a4cef8e7091fea0fc10a",
+          "dvb-core.ko": "c4ca32f95f09fd4ba7bf384c0d216d334e54b5a613eb67ea8d9e63a85826836a",
+          "lgdt3306a.ko": "919ec984ad28ac1ef9fdca367512f0fb9a7a8d75fe611492b84791aa849bd6ed",
+          "em28xx.ko": "fa376b785a09a32458b5823cf57c34526fbaad2a808b71f3b689850e293f0420",
+          "em28xx-dvb.ko": "d0ac167f19a1c1571bb687846b3f3c513851ce408a33dd6d98bd6764b2d5bc33",
+          "pvrusb2.ko": "52a514f734a719fb73b82eeca9f2a147ddb4c02bb48f0740f50f557fd89299cd"
+        },
+        "diagnostics": []
+      },
+      {
+        "name": "patch-2",
+        "config_sha256": "378291371122391f0e9d52254a8abfd8188ea123206ded651de6c6fb8860e0ba",
+        "artifacts_sha256": {
+          "vmlinux": "3cd0e41b656992a38eb6c6c10c0228a076509a24a57d9ee9e9acbe8cf5a80bb0",
+          "kernel.config": "378291371122391f0e9d52254a8abfd8188ea123206ded651de6c6fb8860e0ba",
+          "Module.symvers": "97c7a3779d595341cfcd3ce5fa1c11e6ab88ccc55f83a4cef8e7091fea0fc10a",
+          "dvb-core.ko": "ce98e0e4560101a5f092da21ce2fbf8cac2e771d30f69d1ffa1d8de2a754bf28",
+          "lgdt3306a.ko": "919ec984ad28ac1ef9fdca367512f0fb9a7a8d75fe611492b84791aa849bd6ed",
+          "em28xx.ko": "fa376b785a09a32458b5823cf57c34526fbaad2a808b71f3b689850e293f0420",
+          "em28xx-dvb.ko": "d0ac167f19a1c1571bb687846b3f3c513851ce408a33dd6d98bd6764b2d5bc33",
+          "pvrusb2.ko": "52a514f734a719fb73b82eeca9f2a147ddb4c02bb48f0740f50f557fd89299cd"
+        },
+        "diagnostics": []
+      },
+      {
+        "name": "patch-3",
+        "config_sha256": "378291371122391f0e9d52254a8abfd8188ea123206ded651de6c6fb8860e0ba",
+        "artifacts_sha256": {
+          "vmlinux": "3cd0e41b656992a38eb6c6c10c0228a076509a24a57d9ee9e9acbe8cf5a80bb0",
+          "kernel.config": "378291371122391f0e9d52254a8abfd8188ea123206ded651de6c6fb8860e0ba",
+          "Module.symvers": "3e4cd7c5911ffc943a20047efc52acdca1cfb18c1c89e02c7a594a825ee7011f",
+          "dvb-core.ko": "ce98e0e4560101a5f092da21ce2fbf8cac2e771d30f69d1ffa1d8de2a754bf28",
+          "lgdt3306a.ko": "c0e53dd89a89cef5e2bb77e5cb09b205d0ba69c8d54dca3d967a87bbaa20365f",
+          "em28xx.ko": "fa376b785a09a32458b5823cf57c34526fbaad2a808b71f3b689850e293f0420",
+          "em28xx-dvb.ko": "756a25042ed3e707f7c12b4ceb2a9c46788b2deb6a141f1c1965dfd0e06c6724",
+          "pvrusb2.ko": "bd440428f4af40322737c89c8d1e362862cb9a78089531f3fc9453113c36bd3f"
+        },
+        "diagnostics": []
+      },
+      {
+        "name": "patch-4",
+        "config_sha256": "378291371122391f0e9d52254a8abfd8188ea123206ded651de6c6fb8860e0ba",
+        "artifacts_sha256": {
+          "vmlinux": "3cd0e41b656992a38eb6c6c10c0228a076509a24a57d9ee9e9acbe8cf5a80bb0",
+          "kernel.config": "378291371122391f0e9d52254a8abfd8188ea123206ded651de6c6fb8860e0ba",
+          "Module.symvers": "6648c3a5ce631a036118aa45c9835a840a74022ba88436def59e16ee130b7e57",
+          "dvb-core.ko": "c24753e9a64802ee4d9643550fe42fd1ea54cf3005b885150c281738fe2f3373",
+          "lgdt3306a.ko": "c0e53dd89a89cef5e2bb77e5cb09b205d0ba69c8d54dca3d967a87bbaa20365f",
+          "em28xx.ko": "fa376b785a09a32458b5823cf57c34526fbaad2a808b71f3b689850e293f0420",
+          "em28xx-dvb.ko": "c4be0ac08e8e6ac10a5fc76a6b69356e2136077b6dbd585eb24d9355c4778643",
+          "pvrusb2.ko": "bd440428f4af40322737c89c8d1e362862cb9a78089531f3fc9453113c36bd3f"
+        },
+        "diagnostics": []
+      },
+      {
+        "name": "patch-5",
+        "config_sha256": "378291371122391f0e9d52254a8abfd8188ea123206ded651de6c6fb8860e0ba",
+        "artifacts_sha256": {
+          "vmlinux": "3cd0e41b656992a38eb6c6c10c0228a076509a24a57d9ee9e9acbe8cf5a80bb0",
+          "kernel.config": "378291371122391f0e9d52254a8abfd8188ea123206ded651de6c6fb8860e0ba",
+          "Module.symvers": "6648c3a5ce631a036118aa45c9835a840a74022ba88436def59e16ee130b7e57",
+          "dvb-core.ko": "c24753e9a64802ee4d9643550fe42fd1ea54cf3005b885150c281738fe2f3373",
+          "lgdt3306a.ko": "c0e53dd89a89cef5e2bb77e5cb09b205d0ba69c8d54dca3d967a87bbaa20365f",
+          "em28xx.ko": "fa376b785a09a32458b5823cf57c34526fbaad2a808b71f3b689850e293f0420",
+          "em28xx-dvb.ko": "cca2ea3fab6b36f6860fc61151c962ab4933eac8dc0ece74c38d7ab4e7b32dae",
+          "pvrusb2.ko": "bd440428f4af40322737c89c8d1e362862cb9a78089531f3fc9453113c36bd3f"
+        },
+        "diagnostics": []
+      },
+      {
+        "name": "modules-features-off",
+        "config_sha256": "c0f348bd343c88901ab3f5c4fee47f293ee8100a92f318709267ca56fe4e37ea",
+        "artifacts_sha256": {
+          "vmlinux": "3a83cd087ba2159bb804d6d46e84a488a2165c42dbeb0c87cea2ee9bd8dbe424",
+          "kernel.config": "c0f348bd343c88901ab3f5c4fee47f293ee8100a92f318709267ca56fe4e37ea",
+          "Module.symvers": "2791245fc00187b629b7bca718894bc374fa11ac9ecd524c977da9268ebe4abd",
+          "dvb-core.ko": "e3f4998b554e4962ba315fb185a267b6416ec39b1d90d87ac540ea66153fd7a7",
+          "lgdt3306a.ko": "e10ce1c0f48db4cd11e4f70a187df991355794378c5b9ada1ec44a1c79e660da",
+          "em28xx.ko": "8f0e1c05f458567c939e2a75fe6cbf83bd1ae9ce6742c06a16d811cca86fa193",
+          "em28xx-dvb.ko": "6d7eca39cf8ccda69f225b5161f7f9dc7bbad54d2235768cd0c54cb0bcbeefab",
+          "pvrusb2.ko": "4696051e698dbe2cee0ea814bb6706bacfb078b36d8e27cd4b77dc02719aaf89"
+        },
+        "diagnostics": []
+      },
+      {
+        "name": "builtin-no-modules",
+        "config_sha256": "fe1ce51ad214ce6f66bb633e6b38ff38195f5eb3b3f832b8ec603744e9ebe317",
+        "artifacts_sha256": {
+          "vmlinux": "c89387a0eede7d1c249f1d75bde97cb24e428a5f84a8079859cead86e08d011d",
+          "kernel.config": "fe1ce51ad214ce6f66bb633e6b38ff38195f5eb3b3f832b8ec603744e9ebe317"
+        },
+        "diagnostics": []
+      }
+    ],
+    "incremental_diagnostic_count": 0,
+    "artifact_note": "Hashes identify retained compile outputs; binary outputs are not included. Build identity strings and timestamps may affect binary reproducibility."
+  },
+  "abi": {
+    "module_checks_passed": 35,
+    "checks": "AArch64 ELF identity, imported symbol CRCs against each matching Module.symvers, and vermagic",
+    "modules": [
+      {
+        "stage": "baseline",
+        "file": "dvb-core.ko",
+        "sha256": "c4ca32f95f09fd4ba7bf384c0d216d334e54b5a613eb67ea8d9e63a85826836a",
+        "import_count": 97,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL",
+          "depends": "mc",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "baseline",
+        "file": "em28xx-dvb.ko",
+        "sha256": "04e966744f0de11f36dba051135c6dc1f166a27c620ea3c0063444f9e7e2f69f",
+        "import_count": 56,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL v2",
+          "srcversion": "D47501726E71E14F6F92F26",
+          "depends": "em28xx,dvb-core",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "baseline",
+        "file": "em28xx.ko",
+        "sha256": "fa376b785a09a32458b5823cf57c34526fbaad2a808b71f3b689850e293f0420",
+        "import_count": 62,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL v2",
+          "srcversion": "F7DDD9D478B7395F9C3D99A",
+          "depends": "mc,videodev,tveeprom",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "baseline",
+        "file": "lgdt3306a.ko",
+        "sha256": "919ec984ad28ac1ef9fdca367512f0fb9a7a8d75fe611492b84791aa849bd6ed",
+        "import_count": 19,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL",
+          "srcversion": "0EB37995054618F4003D53F",
+          "depends": "i2c-mux",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "baseline",
+        "file": "pvrusb2.ko",
+        "sha256": "52a514f734a719fb73b82eeca9f2a147ddb4c02bb48f0740f50f557fd89299cd",
+        "import_count": 117,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL",
+          "srcversion": "7EB5D8814557B75DC6FA7A9",
+          "depends": "videodev,dvb-core,cx2341x,tveeprom",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "patch-1",
+        "file": "dvb-core.ko",
+        "sha256": "c4ca32f95f09fd4ba7bf384c0d216d334e54b5a613eb67ea8d9e63a85826836a",
+        "import_count": 97,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL",
+          "depends": "mc",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "patch-1",
+        "file": "em28xx-dvb.ko",
+        "sha256": "d0ac167f19a1c1571bb687846b3f3c513851ce408a33dd6d98bd6764b2d5bc33",
+        "import_count": 56,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL v2",
+          "srcversion": "711D06C32E95D20330EA58A",
+          "depends": "em28xx,dvb-core",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "patch-1",
+        "file": "em28xx.ko",
+        "sha256": "fa376b785a09a32458b5823cf57c34526fbaad2a808b71f3b689850e293f0420",
+        "import_count": 62,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL v2",
+          "srcversion": "F7DDD9D478B7395F9C3D99A",
+          "depends": "mc,videodev,tveeprom",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "patch-1",
+        "file": "lgdt3306a.ko",
+        "sha256": "919ec984ad28ac1ef9fdca367512f0fb9a7a8d75fe611492b84791aa849bd6ed",
+        "import_count": 19,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL",
+          "srcversion": "0EB37995054618F4003D53F",
+          "depends": "i2c-mux",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "patch-1",
+        "file": "pvrusb2.ko",
+        "sha256": "52a514f734a719fb73b82eeca9f2a147ddb4c02bb48f0740f50f557fd89299cd",
+        "import_count": 117,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL",
+          "srcversion": "7EB5D8814557B75DC6FA7A9",
+          "depends": "videodev,dvb-core,cx2341x,tveeprom",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "patch-2",
+        "file": "dvb-core.ko",
+        "sha256": "ce98e0e4560101a5f092da21ce2fbf8cac2e771d30f69d1ffa1d8de2a754bf28",
+        "import_count": 99,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL",
+          "depends": "mc",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "patch-2",
+        "file": "em28xx-dvb.ko",
+        "sha256": "d0ac167f19a1c1571bb687846b3f3c513851ce408a33dd6d98bd6764b2d5bc33",
+        "import_count": 56,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL v2",
+          "srcversion": "711D06C32E95D20330EA58A",
+          "depends": "em28xx,dvb-core",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "patch-2",
+        "file": "em28xx.ko",
+        "sha256": "fa376b785a09a32458b5823cf57c34526fbaad2a808b71f3b689850e293f0420",
+        "import_count": 62,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL v2",
+          "srcversion": "F7DDD9D478B7395F9C3D99A",
+          "depends": "mc,videodev,tveeprom",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "patch-2",
+        "file": "lgdt3306a.ko",
+        "sha256": "919ec984ad28ac1ef9fdca367512f0fb9a7a8d75fe611492b84791aa849bd6ed",
+        "import_count": 19,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL",
+          "srcversion": "0EB37995054618F4003D53F",
+          "depends": "i2c-mux",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "patch-2",
+        "file": "pvrusb2.ko",
+        "sha256": "52a514f734a719fb73b82eeca9f2a147ddb4c02bb48f0740f50f557fd89299cd",
+        "import_count": 117,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL",
+          "srcversion": "7EB5D8814557B75DC6FA7A9",
+          "depends": "videodev,dvb-core,cx2341x,tveeprom",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "patch-3",
+        "file": "dvb-core.ko",
+        "sha256": "ce98e0e4560101a5f092da21ce2fbf8cac2e771d30f69d1ffa1d8de2a754bf28",
+        "import_count": 99,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL",
+          "depends": "mc",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "patch-3",
+        "file": "em28xx-dvb.ko",
+        "sha256": "756a25042ed3e707f7c12b4ceb2a9c46788b2deb6a141f1c1965dfd0e06c6724",
+        "import_count": 56,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL v2",
+          "srcversion": "711D06C32E95D20330EA58A",
+          "depends": "em28xx,dvb-core",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "patch-3",
+        "file": "em28xx.ko",
+        "sha256": "fa376b785a09a32458b5823cf57c34526fbaad2a808b71f3b689850e293f0420",
+        "import_count": 62,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL v2",
+          "srcversion": "F7DDD9D478B7395F9C3D99A",
+          "depends": "mc,videodev,tveeprom",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "patch-3",
+        "file": "lgdt3306a.ko",
+        "sha256": "c0e53dd89a89cef5e2bb77e5cb09b205d0ba69c8d54dca3d967a87bbaa20365f",
+        "import_count": 22,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL",
+          "srcversion": "B961F788391E2CCF0F48C54",
+          "depends": "i2c-mux",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "patch-3",
+        "file": "pvrusb2.ko",
+        "sha256": "bd440428f4af40322737c89c8d1e362862cb9a78089531f3fc9453113c36bd3f",
+        "import_count": 117,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL",
+          "srcversion": "A4D66191E28A9204F393B2F",
+          "depends": "videodev,dvb-core,cx2341x,tveeprom",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "patch-4",
+        "file": "dvb-core.ko",
+        "sha256": "c24753e9a64802ee4d9643550fe42fd1ea54cf3005b885150c281738fe2f3373",
+        "import_count": 99,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL",
+          "depends": "mc",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "patch-4",
+        "file": "em28xx-dvb.ko",
+        "sha256": "c4be0ac08e8e6ac10a5fc76a6b69356e2136077b6dbd585eb24d9355c4778643",
+        "import_count": 59,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL v2",
+          "srcversion": "021093A2F149C73CADF3C53",
+          "depends": "em28xx,dvb-core",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "patch-4",
+        "file": "em28xx.ko",
+        "sha256": "fa376b785a09a32458b5823cf57c34526fbaad2a808b71f3b689850e293f0420",
+        "import_count": 62,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL v2",
+          "srcversion": "F7DDD9D478B7395F9C3D99A",
+          "depends": "mc,videodev,tveeprom",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "patch-4",
+        "file": "lgdt3306a.ko",
+        "sha256": "c0e53dd89a89cef5e2bb77e5cb09b205d0ba69c8d54dca3d967a87bbaa20365f",
+        "import_count": 22,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL",
+          "srcversion": "B961F788391E2CCF0F48C54",
+          "depends": "i2c-mux",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "patch-4",
+        "file": "pvrusb2.ko",
+        "sha256": "bd440428f4af40322737c89c8d1e362862cb9a78089531f3fc9453113c36bd3f",
+        "import_count": 117,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL",
+          "srcversion": "A4D66191E28A9204F393B2F",
+          "depends": "videodev,dvb-core,cx2341x,tveeprom",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "patch-5",
+        "file": "dvb-core.ko",
+        "sha256": "c24753e9a64802ee4d9643550fe42fd1ea54cf3005b885150c281738fe2f3373",
+        "import_count": 99,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL",
+          "depends": "mc",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "patch-5",
+        "file": "em28xx-dvb.ko",
+        "sha256": "cca2ea3fab6b36f6860fc61151c962ab4933eac8dc0ece74c38d7ab4e7b32dae",
+        "import_count": 59,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL v2",
+          "srcversion": "76610694B7BE7B77D7A19DA",
+          "depends": "em28xx,dvb-core",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "patch-5",
+        "file": "em28xx.ko",
+        "sha256": "fa376b785a09a32458b5823cf57c34526fbaad2a808b71f3b689850e293f0420",
+        "import_count": 62,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL v2",
+          "srcversion": "F7DDD9D478B7395F9C3D99A",
+          "depends": "mc,videodev,tveeprom",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "patch-5",
+        "file": "lgdt3306a.ko",
+        "sha256": "c0e53dd89a89cef5e2bb77e5cb09b205d0ba69c8d54dca3d967a87bbaa20365f",
+        "import_count": 22,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL",
+          "srcversion": "B961F788391E2CCF0F48C54",
+          "depends": "i2c-mux",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "patch-5",
+        "file": "pvrusb2.ko",
+        "sha256": "bd440428f4af40322737c89c8d1e362862cb9a78089531f3fc9453113c36bd3f",
+        "import_count": 117,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL",
+          "srcversion": "A4D66191E28A9204F393B2F",
+          "depends": "videodev,dvb-core,cx2341x,tveeprom",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "modules-features-off",
+        "file": "dvb-core.ko",
+        "sha256": "e3f4998b554e4962ba315fb185a267b6416ec39b1d90d87ac540ea66153fd7a7",
+        "import_count": 89,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL",
+          "depends": "",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "modules-features-off",
+        "file": "em28xx-dvb.ko",
+        "sha256": "6d7eca39cf8ccda69f225b5161f7f9dc7bbad54d2235768cd0c54cb0bcbeefab",
+        "import_count": 58,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL v2",
+          "srcversion": "76610694B7BE7B77D7A19DA",
+          "depends": "em28xx,dvb-core",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "modules-features-off",
+        "file": "em28xx.ko",
+        "sha256": "8f0e1c05f458567c939e2a75fe6cbf83bd1ae9ce6742c06a16d811cca86fa193",
+        "import_count": 62,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL v2",
+          "srcversion": "F7DDD9D478B7395F9C3D99A",
+          "depends": "mc,videodev,tveeprom",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "modules-features-off",
+        "file": "lgdt3306a.ko",
+        "sha256": "e10ce1c0f48db4cd11e4f70a187df991355794378c5b9ada1ec44a1c79e660da",
+        "import_count": 22,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL",
+          "srcversion": "B961F788391E2CCF0F48C54",
+          "depends": "i2c-mux",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      },
+      {
+        "stage": "modules-features-off",
+        "file": "pvrusb2.ko",
+        "sha256": "4696051e698dbe2cee0ea814bb6706bacfb078b36d8e27cd4b77dc02719aaf89",
+        "import_count": 117,
+        "import_mismatches": {},
+        "metadata": {
+          "license": "GPL",
+          "srcversion": "A4D66191E28A9204F393B2F",
+          "depends": "videodev,dvb-core,cx2341x,tveeprom",
+          "vermagic": "7.4.0-rc6-wintv-upstream-review SMP preempt mod_unload modversions aarch64"
+        }
+      }
+    ],
+    "builtin_check": {
+      "vmlinux_sha256": "c89387a0eede7d1c249f1d75bde97cb24e428a5f84a8079859cead86e08d011d",
+      "required_functions_present": [
+        "dvb_frontend_set_lifetime",
+        "lgdt3306a_attach",
+        "em28xx_start_feed"
+      ],
+      "pvr_config_object_sha256": "e572f7bd9ba7e9420667a4f7190853b48c14c92b2fbf6f2786528534cbaf78ac"
+    }
+  },
+  "models": {
+    "result": "pass",
+    "scenarios": 80,
+    "compiler": "gcc (GCC) 16.2.1 20260810",
+    "python": "3.14.10 (main, Nov  4 2026, 18:21:50) [GCC 16.2.1 20260810]",
+    "flags": [
+      "-std=c11",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "-O0"
+    ],
+    "exact_staged_helper_bytes": true,
+    "source_sha256": {
+      "dvb_frontend.c": "1416e75ba13ca55487354d7166420ae67e7ad50b1778f8463f7a5c86c946ed81",
+      "dvb_frontend.h": "26af3aad5bf4a5f086c33a36a4dece4c0b7234e5ece23d648909a6562c224047",
+      "lgdt3306a.c": "d9fa7ccb4f53e0b51108a6e46ecf01d898ecc2bfed7e4adb1fc342d34a296967",
+      "lgdt3306a.h": "d305c7d5e6aed17e535750c96c5436f179873c20e75173a6bf28d10ba0f65f14",
+      "em28xx-dvb.c": "cfca888266804679714ca395316f2c3a6d6ed136c76e2874d9e7ef37858af83c"
+    },
+    "source_unchanged": true,
+    "snapshot_unchanged": true,
+    "helpers_unchanged": true,
+    "suites": [
+      {
+        "name": "lgdt-optin",
+        "returncode": 0,
+        "classification": "pass",
+        "scenarios": 27,
+        "failed_assertions": 0,
+        "retained_log_sha256": "b0e10a2292d5b048f61b92d4b09cbb6cb403e71c51d2aa5552ffd71b2bf1d05d"
+      },
+      {
+        "name": "frontend-unstarted",
+        "returncode": 0,
+        "classification": "pass",
+        "scenarios": 6,
+        "failed_assertions": 0,
+        "retained_log_sha256": "11b3d59487bbdd840c62b3f5bd5da2c6f505f92f489ad84613166784ec49f7bc"
+      },
+      {
+        "name": "frontend-state",
+        "returncode": 0,
+        "classification": "pass",
+        "scenarios": 12,
+        "failed_assertions": 0,
+        "retained_log_sha256": "79ac77c62ef4b050241b07ed2a1a67c756f528a2aef810b709287c5db6d2d3c9"
+      },
+      {
+        "name": "core-parent",
+        "returncode": 0,
+        "classification": "pass",
+        "scenarios": 13,
+        "failed_assertions": 0,
+        "retained_log_sha256": "98cd84211f3e00d883331537e4babf34f169904908052e32c7443d9bcc23ed07"
+      },
+      {
+        "name": "target-lifecycle",
+        "returncode": 0,
+        "classification": "pass",
+        "scenarios": 10,
+        "failed_assertions": 0,
+        "retained_log_sha256": "2ed483eeda8a3293c4991c0d30cc940cfe82d3473c4f50e4c4bf6cbac5369a50"
+      },
+      {
+        "name": "frontend-publication",
+        "returncode": 0,
+        "classification": "pass",
+        "scenarios": 12,
+        "failed_assertions": 0,
+        "retained_log_sha256": "e72a7c6d7cb46a721bf503bc754c557459630a2764361f89c17554f2bb52407f"
+      }
+    ],
+    "retained_receipt_sha256": "22207d0fb708d33145e4fe797a3aed624bb05c049ac365bdec5ca07c4676c601"
+  },
+  "style": {
+    "checks_passed": 5,
+    "script": "pinned base scripts/checkpatch.pl",
+    "flags": [
+      "--no-tree",
+      "--strict",
+      "--max-line-length=80",
+      "--no-signoff",
+      "--no-fixes-tag"
+    ],
+    "reason_for_exemptions": "Unsigned RFC drafts; authorship/DCO and verified Fixes metadata remain outstanding.",
+    "checks": [
+      {
+        "file": "0001-prerequisite-em28xx-unwind.patch",
+        "exit": 0,
+        "log_sha256": "5d2b5ada52639a271b50abeba6945f0d0e8ca15f7265dc241a8b102927f23497"
+      },
+      {
+        "file": "0002-dvb-core-synchronize-removal.patch",
+        "exit": 0,
+        "log_sha256": "d0da92c1aefe7dc0fc6c8d2ff5c010124acf1687f7a81c199d66f812ab16cd48"
+      },
+      {
+        "file": "0003-lgdt3306a-optional-storage-ownership.patch",
+        "exit": 0,
+        "log_sha256": "9e6264f855b900c7e726831de6142ffb452f4ec3cec11cab3fbcf228c974baca"
+      },
+      {
+        "file": "0004-em28xx-retain-late-frontend-storage.patch",
+        "exit": 0,
+        "log_sha256": "aab1686ee2c23b46a70918727e24a969b99df371eebac359968621c23738b286"
+      },
+      {
+        "file": "0005-em28xx-reject-disconnected-transfers.patch",
+        "exit": 0,
+        "log_sha256": "b65b3f209ff48bf1c3b612fb2951b5f2a8b6eba7d85335ff52600f3b0de88c65"
+      }
+    ]
+  },
+  "retained_private_record_sha256": {
+    "build": "0da39d16969ced88fa68da952820b078c80ede9785b0ac2fae5969105b6fa5ec",
+    "post_build_checks": "43aad2362f887a984bc76d4e57d546d68a319b65d5a64c16db52a127699d2e4d",
+    "source_cache": "15f156a6bb26ed959865011bae2611435faffa658b07a788d92f6273cdbb6f95"
+  },
+  "limits": [
+    "No device access, module loading, deployment or hardware tests.",
+    "No proof of all task interleavings, kernel memory ordering, lockdep/KASAN cleanliness or real USB unplug safety.",
+    "No shutdown, RF lock or A/V validation.",
+    "No clean-from-empty full-build claim.",
+    "Raw verification receipts, logs, generated harnesses and compiled outputs are retained privately and excluded.",
+    "Authorship, DCO certification, verified Fixes metadata and upstream reconciliation remain outstanding."
+  ]
+}
