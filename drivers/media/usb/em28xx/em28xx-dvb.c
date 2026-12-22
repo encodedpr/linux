@@ -81,6 +81,7 @@ struct em28xx_dvb {
 	struct dvb_frontend        *fe[2];
 	struct kref                ref;
 	struct em28xx             *dev;
+	bool                       disconnected;
 
 	/* feed count management */
 	struct mutex               lock;
@@ -249,6 +250,12 @@ static int em28xx_start_streaming(struct em28xx_dvb *dvb)
 	struct usb_device *udev = interface_to_usbdev(dev->intf);
 	int dvb_max_packet_size, packet_multiplier, dvb_alt;
 
+	/* Failed setup may have released the preallocated URBs. */
+	if (!dev->usb_ctl.digital_bufs.urb ||
+	    dev->usb_ctl.digital_bufs.num_bufs < 1 ||
+	    !dev->usb_ctl.digital_bufs.urb[0])
+		return -ENODEV;
+
 	if (dev->dvb_xfer_bulk) {
 		if (!dev->dvb_ep_bulk)
 			return -ENODEV;
@@ -305,15 +312,21 @@ static int em28xx_start_feed(struct dvb_demux_feed *feed)
 		return -EINVAL;
 
 	mutex_lock(&dvb->lock);
-	dvb->nfeeds++;
-	rc = dvb->nfeeds;
-
-	if (dvb->nfeeds == 1) {
-		ret = em28xx_start_streaming(dvb);
-		if (ret < 0)
-			rc = ret;
+	if (dvb->disconnected || dvb->dev->disconnected) {
+		rc = -ENODEV;
+		goto out;
 	}
 
+	if (!dvb->nfeeds) {
+		ret = em28xx_start_streaming(dvb);
+		if (ret < 0) {
+			rc = ret;
+			goto out;
+		}
+	}
+	rc = ++dvb->nfeeds;
+
+out:
 	mutex_unlock(&dvb->lock);
 	return rc;
 }
@@ -325,9 +338,9 @@ static int em28xx_stop_feed(struct dvb_demux_feed *feed)
 	int err = 0;
 
 	mutex_lock(&dvb->lock);
-	dvb->nfeeds--;
-
 	if (!dvb->nfeeds)
+		err = -EINVAL;
+	else if (!--dvb->nfeeds && !dvb->disconnected)
 		err = em28xx_stop_streaming(dvb);
 
 	mutex_unlock(&dvb->lock);
@@ -2347,7 +2360,10 @@ static int em28xx_dvb_fini(struct em28xx *dev)
 
 	dvb = dev->dvb;
 
+	mutex_lock(&dvb->lock);
+	dvb->disconnected = true;
 	em28xx_uninit_usb_xfer(dev, EM28XX_DIGITAL_MODE);
+	mutex_unlock(&dvb->lock);
 
 	if (dev->disconnected) {
 		/*
