@@ -18,6 +18,7 @@
 #include <linux/string.h>
 #include <linux/kernel.h>
 #include <linux/sched/signal.h>
+#include <linux/sched/task.h>
 #include <linux/wait.h>
 #include <linux/slab.h>
 #include <linux/poll.h>
@@ -94,12 +95,16 @@ static DEFINE_MUTEX(frontend_mutex);
 struct dvb_frontend_private {
 	/* thread/frontend values */
 	struct dvb_device *dvbdev;
+	/* Serialize worker startup against permanent removal. */
+	struct mutex lifecycle_lock;
 	struct dvb_frontend_parameters parameters_out;
 	struct dvb_fe_events events;
 	struct semaphore sem;
 	struct list_head list_head;
 	wait_queue_head_t wait_queue;
 	struct task_struct *thread;
+	/* Retained task owner; protected by lifecycle_lock. */
+	struct task_struct *thread_task;
 	unsigned long release_jiffies;
 	unsigned int wakeup;
 	enum fe_status status;
@@ -303,6 +308,10 @@ static int dvb_frontend_get_event(struct dvb_frontend *fe,
 		init_waitqueue_entry(&wait, current);
 		add_wait_queue(&events->wait_queue, &wait);
 		while (!dvb_frontend_test_event(fepriv, events)) {
+			if (fe->exit != DVB_FE_NO_EXIT) {
+				ret = -ENODEV;
+				break;
+			}
 			wait_woken(&wait, TASK_INTERRUPTIBLE, 0);
 			if (signal_pending(current)) {
 				ret = -ERESTARTSYS;
@@ -689,7 +698,8 @@ static int dvb_frontend_thread(void *data)
 			/* got signal or quitting */
 			if (!down_interruptible(&fepriv->sem))
 				semheld = true;
-			fe->exit = DVB_FE_NORMAL_EXIT;
+			if (fe->exit != DVB_FE_DEVICE_REMOVED)
+				fe->exit = DVB_FE_NORMAL_EXIT;
 			break;
 		}
 
@@ -794,42 +804,47 @@ static int dvb_frontend_thread(void *data)
 			fe->ops.sleep(fe);
 	}
 
-	fepriv->thread = NULL;
-	if (kthread_should_stop())
+	/* Publish thread exit only after its final frontend accesses. */
+	if (fe->exit == DVB_FE_DEVICE_REMOVED)
 		fe->exit = DVB_FE_DEVICE_REMOVED;
 	else
 		fe->exit = DVB_FE_NO_EXIT;
 	mb();
 
+	dvb_frontend_wakeup(fe);
+	WRITE_ONCE(fepriv->thread, NULL);
 	if (semheld)
 		up(&fepriv->sem);
-	dvb_frontend_wakeup(fe);
 	return 0;
 }
 
 static void dvb_frontend_stop(struct dvb_frontend *fe)
 {
 	struct dvb_frontend_private *fepriv = fe->frontend_priv;
+	struct task_struct *fe_thread;
+	int ret;
+
+	lockdep_assert_held(&fepriv->lifecycle_lock);
+	fe_thread = fepriv->thread_task;
+	if (!fe_thread)
+		return;
 
 	dev_dbg(fe->dvb->device, "%s:\n", __func__);
-
 	if (fe->exit != DVB_FE_DEVICE_REMOVED)
 		fe->exit = DVB_FE_NORMAL_EXIT;
 	mb();
 
-	if (!fepriv->thread)
-		return;
+	ret = kthread_stop(fe_thread);
+	fepriv->thread_task = NULL;
+	WRITE_ONCE(fepriv->thread, NULL);
+	if (ret == -EINTR)
+		/* Return start's hold when threadfn never ran. */
+		up(&fepriv->sem);
 
-	kthread_stop(fepriv->thread);
-
-	sema_init(&fepriv->sem, 1);
+	/* A completed worker will not run its exit-state cleanup again. */
+	cmpxchg(&fe->exit, DVB_FE_NORMAL_EXIT, DVB_FE_NO_EXIT);
 	fepriv->state = FESTATE_IDLE;
-
-	/* paranoia check in case a signal arrived */
-	if (fepriv->thread)
-		dev_warn(fe->dvb->device,
-			 "dvb_frontend_stop: warning: thread %p won't exit\n",
-			 fepriv->thread);
+	put_task_struct(fe_thread);
 }
 
 /*
@@ -854,7 +869,7 @@ void dvb_frontend_sleep_until(ktime_t *waketime, u32 add_usec)
 }
 EXPORT_SYMBOL(dvb_frontend_sleep_until);
 
-static int dvb_frontend_start(struct dvb_frontend *fe)
+static int __dvb_frontend_start(struct dvb_frontend *fe)
 {
 	int ret;
 	struct dvb_frontend_private *fepriv = fe->frontend_priv;
@@ -862,8 +877,9 @@ static int dvb_frontend_start(struct dvb_frontend *fe)
 
 	dev_dbg(fe->dvb->device, "%s:\n", __func__);
 
-	if (fepriv->thread) {
-		if (fe->exit == DVB_FE_NO_EXIT)
+	lockdep_assert_held(&fepriv->lifecycle_lock);
+	if (fepriv->thread_task) {
+		if (READ_ONCE(fepriv->thread) && fe->exit == DVB_FE_NO_EXIT)
 			return 0;
 		else
 			dvb_frontend_stop(fe);
@@ -873,14 +889,18 @@ static int dvb_frontend_start(struct dvb_frontend *fe)
 		return -EINTR;
 	if (down_interruptible(&fepriv->sem))
 		return -EINTR;
+	if (fe->exit == DVB_FE_DEVICE_REMOVED) {
+		up(&fepriv->sem);
+		return -ENODEV;
+	}
 
 	fepriv->state = FESTATE_IDLE;
 	fe->exit = DVB_FE_NO_EXIT;
-	fepriv->thread = NULL;
+	WRITE_ONCE(fepriv->thread, NULL);
 	mb();
 
-	fe_thread = kthread_run(dvb_frontend_thread, fe,
-				"kdvb-ad-%i-fe-%i", fe->dvb->num, fe->id);
+	fe_thread = kthread_create(dvb_frontend_thread, fe,
+				   "kdvb-ad-%i-fe-%i", fe->dvb->num, fe->id);
 	if (IS_ERR(fe_thread)) {
 		ret = PTR_ERR(fe_thread);
 		dev_warn(fe->dvb->device,
@@ -889,8 +909,23 @@ static int dvb_frontend_start(struct dvb_frontend *fe)
 		up(&fepriv->sem);
 		return ret;
 	}
-	fepriv->thread = fe_thread;
+	get_task_struct(fe_thread);
+	fepriv->thread_task = fe_thread;
+	WRITE_ONCE(fepriv->thread, fe_thread);
+	wake_up_process(fe_thread);
 	return 0;
+}
+
+static int dvb_frontend_start(struct dvb_frontend *fe)
+{
+	struct dvb_frontend_private *fepriv = fe->frontend_priv;
+	int ret;
+
+	/* Publish a new worker atomically with respect to permanent removal. */
+	mutex_lock(&fepriv->lifecycle_lock);
+	ret = __dvb_frontend_start(fe);
+	mutex_unlock(&fepriv->lifecycle_lock);
+	return ret;
 }
 
 static void dvb_frontend_get_frequency_limits(struct dvb_frontend *fe,
@@ -2245,6 +2280,10 @@ static long dvb_frontend_compat_ioctl(struct file *file, unsigned int cmd,
 	if (cmd == COMPAT_FE_SET_PROPERTY || cmd == COMPAT_FE_GET_PROPERTY) {
 		if (down_interruptible(&fepriv->sem))
 			return -ERESTARTSYS;
+		if (fe->exit != DVB_FE_NO_EXIT) {
+			up(&fepriv->sem);
+			return -ENODEV;
+		}
 
 		err = dvb_frontend_handle_compat_ioctl(file, cmd, arg);
 
@@ -2683,7 +2722,7 @@ static int dvb_frontend_handle_ioctl(struct file *file,
 
 	case FE_READ_BER:
 		if (fe->ops.read_ber) {
-			if (fepriv->thread)
+			if (READ_ONCE(fepriv->thread))
 				err = fe->ops.read_ber(fe, parg);
 			else
 				err = -EAGAIN;
@@ -2692,7 +2731,7 @@ static int dvb_frontend_handle_ioctl(struct file *file,
 
 	case FE_READ_SIGNAL_STRENGTH:
 		if (fe->ops.read_signal_strength) {
-			if (fepriv->thread)
+			if (READ_ONCE(fepriv->thread))
 				err = fe->ops.read_signal_strength(fe, parg);
 			else
 				err = -EAGAIN;
@@ -2701,7 +2740,7 @@ static int dvb_frontend_handle_ioctl(struct file *file,
 
 	case FE_READ_SNR:
 		if (fe->ops.read_snr) {
-			if (fepriv->thread)
+			if (READ_ONCE(fepriv->thread))
 				err = fe->ops.read_snr(fe, parg);
 			else
 				err = -EAGAIN;
@@ -2710,7 +2749,7 @@ static int dvb_frontend_handle_ioctl(struct file *file,
 
 	case FE_READ_UNCORRECTED_BLOCKS:
 		if (fe->ops.read_ucblocks) {
-			if (fepriv->thread)
+			if (READ_ONCE(fepriv->thread))
 				err = fe->ops.read_ucblocks(fe, parg);
 			else
 				err = -EAGAIN;
@@ -2852,12 +2891,13 @@ static int wait_dvb_frontend(struct dvb_adapter *adapter,
 
 	lockdep_assert_held(&adapter->mfe_lock);
 
-	if (mfedev->users == -1 && !mfepriv->thread)
+	if (mfedev->users == -1 && !READ_ONCE(mfepriv->thread))
 		return 0;
 
 	mutex_unlock(&adapter->mfe_lock);
 
-	while (mferetry-- && (mfedev->users != -1 || mfepriv->thread)) {
+	while (mferetry-- &&
+	       (mfedev->users != -1 || READ_ONCE(mfepriv->thread))) {
 		if (msleep_interruptible(500))
 			if (signal_pending(current)) {
 				ret = -EINTR;
@@ -2911,7 +2951,7 @@ static int dvb_frontend_open(struct inode *inode, struct file *file)
 			mfedev = adapter->mfe_dvbdev;
 			mfe = mfedev->priv;
 			mfepriv = mfe->frontend_priv;
-			if (mfedev->users != -1 || mfepriv->thread)
+			if (mfedev->users != -1 || READ_ONCE(mfepriv->thread))
 				return -EBUSY;
 			adapter->mfe_dvbdev = dvbdev;
 		}
@@ -3050,6 +3090,8 @@ int dvb_register_frontend(struct dvb_adapter *dvb,
 		return -ENOMEM;
 	}
 	fepriv = fe->frontend_priv;
+	fe->exit = DVB_FE_NO_EXIT;
+	mutex_init(&fepriv->lifecycle_lock);
 
 	kref_init(&fe->refcount);
 
@@ -3099,7 +3141,17 @@ int dvb_unregister_frontend(struct dvb_frontend *fe)
 	dev_dbg(fe->dvb->device, "%s:\n", __func__);
 
 	mutex_lock(&frontend_mutex);
+	/* Mark removal before draining hardware callbacks. */
+	mutex_lock(&fepriv->lifecycle_lock);
+	fe->exit = DVB_FE_DEVICE_REMOVED;
+	wake_up_interruptible(&fepriv->events.wait_queue);
 	dvb_frontend_stop(fe);
+	down(&fepriv->sem);
+	/* Cover a naturally exiting worker storing a stale exit state. */
+	fe->exit = DVB_FE_DEVICE_REMOVED;
+	up(&fepriv->sem);
+	/* open() holds minor_rwsem for reading while it starts the frontend. */
+	mutex_unlock(&fepriv->lifecycle_lock);
 	dvb_remove_device(fepriv->dvbdev);
 
 	/* fe is invalid now */
