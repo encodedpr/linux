@@ -97,6 +97,8 @@ struct dvb_frontend_private {
 	struct dvb_device *dvbdev;
 	/* Serialize worker startup against permanent removal. */
 	struct mutex lifecycle_lock;
+	void (*lifetime_release)(void *priv);
+	void *lifetime_priv;
 	struct dvb_frontend_parameters parameters_out;
 	struct dvb_fe_events events;
 	struct semaphore sem;
@@ -140,6 +142,8 @@ static void dvb_frontend_invoke_release(struct dvb_frontend *fe,
 static void __dvb_frontend_free(struct dvb_frontend *fe)
 {
 	struct dvb_frontend_private *fepriv = fe->frontend_priv;
+	void (*release)(void *) = fepriv ? fepriv->lifetime_release : NULL;
+	void *priv = fepriv ? fepriv->lifetime_priv : NULL;
 
 	if (fepriv)
 		dvb_device_put(fepriv->dvbdev);
@@ -147,7 +151,23 @@ static void __dvb_frontend_free(struct dvb_frontend *fe)
 	dvb_frontend_invoke_release(fe, fe->ops.release);
 
 	kfree(fepriv);
+	if (release)
+		release(priv);
 }
+
+int dvb_frontend_set_lifetime(struct dvb_frontend *fe,
+			      void (*release)(void *), void *priv)
+{
+	struct dvb_frontend_private *fepriv = fe->frontend_priv;
+
+	/* The registering driver serializes this with unregister/detach. */
+	if (!fepriv || !release || fepriv->lifetime_release)
+		return -EINVAL;
+	fepriv->lifetime_priv = priv;
+	fepriv->lifetime_release = release;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(dvb_frontend_set_lifetime);
 
 static void dvb_frontend_free(struct kref *ref)
 {

@@ -735,6 +735,21 @@ int dvb_register_frontend(struct dvb_adapter *dvb,
 int dvb_unregister_frontend(struct dvb_frontend *fe);
 
 /**
+ * dvb_frontend_set_lifetime() - Retain driver storage until final frontend free
+ * @fe: successfully registered frontend
+ * @release: nonblocking storage-release callback, called after backend release
+ * @priv: callback argument
+ *
+ * The caller takes the storage reference before this call and serializes it
+ * with unregister/detach. The callback must remain executable through final
+ * frontend release (for example, via the adapter module owning the file ops).
+ * It must not require the frontend, which may already have been freed.
+ * No callback is installed on error; the caller then drops its reference.
+ */
+int dvb_frontend_set_lifetime(struct dvb_frontend *fe,
+			      void (*release)(void *), void *priv);
+
+/**
  * dvb_frontend_detach() - Detaches and frees frontend specific data
  *
  * @fe: pointer to &struct dvb_frontend

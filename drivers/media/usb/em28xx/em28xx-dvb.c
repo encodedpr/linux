@@ -79,6 +79,8 @@ DVB_DEFINE_MOD_OPT_ADAPTER_NR(adapter_nr);
 
 struct em28xx_dvb {
 	struct dvb_frontend        *fe[2];
+	struct kref                ref;
+	struct em28xx             *dev;
 
 	/* feed count management */
 	struct mutex               lock;
@@ -101,6 +103,54 @@ struct em28xx_dvb {
 	struct i2c_client	*i2c_client_tuner;
 	struct i2c_client	*i2c_client_sec;
 };
+
+static void em28xx_dvb_free(struct kref *ref)
+{
+	struct em28xx_dvb *dvb = container_of(ref, struct em28xx_dvb, ref);
+	struct em28xx *dev = dvb->dev;
+	struct usb_interface *intf = dev->intf;
+
+	kfree(dvb);
+	kref_put(&dev->ref, em28xx_free_device);
+	usb_put_intf(intf);
+}
+
+static void em28xx_dvb_frontend_free(void *priv)
+{
+	struct em28xx_dvb *dvb = priv;
+
+	kref_put(&dvb->ref, em28xx_dvb_free);
+}
+
+static int em28xx_dvb_register_frontend(struct em28xx_dvb *dvb,
+					struct dvb_frontend *fe)
+{
+	int ret = dvb_register_frontend(&dvb->adapter, fe);
+
+	if (ret < 0)
+		return ret;
+	/* The I2C LGDT frontend can outlive both USB transport instances. */
+	if (dvb->dev->model != EM28174_BOARD_HAUPPAUGE_WINTV_DUALHD_01595)
+		return 0;
+	kref_get(&dvb->ref);
+	ret = dvb_frontend_set_lifetime(fe, em28xx_dvb_frontend_free, dvb);
+	if (ret) {
+		kref_put(&dvb->ref, em28xx_dvb_free);
+		dvb_unregister_frontend(fe);
+	}
+	return ret;
+}
+
+static void em28xx_dvb_unregister_adapter(struct em28xx_dvb *dvb)
+{
+#ifdef CONFIG_MEDIA_CONTROLLER_DVB
+	/* Clear the media pointer before a late frontend close. */
+	mutex_lock(&dvb->adapter.mdev_lock);
+	dvb->adapter.mdev = NULL;
+	mutex_unlock(&dvb->adapter.mdev_lock);
+#endif
+	dvb_unregister_adapter(&dvb->adapter);
+}
 
 static inline void print_err_status(struct em28xx *dev,
 				    int packet, int status)
@@ -290,6 +340,8 @@ static int em28xx_dvb_bus_ctrl(struct dvb_frontend *fe, int acquire)
 	struct em28xx_i2c_bus *i2c_bus = fe->dvb->priv;
 	struct em28xx *dev = i2c_bus->dev;
 
+	if (dev->disconnected)
+		return -ENODEV;
 	if (acquire)
 		return em28xx_set_mode(dev, EM28XX_DIGITAL_MODE);
 	else
@@ -1001,6 +1053,10 @@ static int em28xx_register_dvb(struct em28xx_dvb *dvb, struct module *module,
 		dev_warn(&dev->intf->dev,
 			 "dvb_register_adapter failed (errno = %d)\n",
 			 result);
+		if (dev->model == EM28174_BOARD_HAUPPAUGE_WINTV_DUALHD_01595) {
+			dvb_frontend_detach(dvb->fe[0]);
+			dvb->fe[0] = NULL;
+		}
 		goto fail_adapter;
 	}
 #ifdef CONFIG_MEDIA_CONTROLLER_DVB
@@ -1015,7 +1071,7 @@ static int em28xx_register_dvb(struct em28xx_dvb *dvb, struct module *module,
 	dvb->adapter.priv = &dev->i2c_bus[dev->def_i2c_bus];
 
 	/* register frontend */
-	result = dvb_register_frontend(&dvb->adapter, dvb->fe[0]);
+	result = em28xx_dvb_register_frontend(dvb, dvb->fe[0]);
 	if (result < 0) {
 		dev_warn(&dev->intf->dev,
 			 "dvb_register_frontend failed (errno = %d)\n",
@@ -1025,7 +1081,7 @@ static int em28xx_register_dvb(struct em28xx_dvb *dvb, struct module *module,
 
 	/* register 2nd frontend */
 	if (dvb->fe[1]) {
-		result = dvb_register_frontend(&dvb->adapter, dvb->fe[1]);
+		result = em28xx_dvb_register_frontend(dvb, dvb->fe[1]);
 		if (result < 0) {
 			dev_warn(&dev->intf->dev,
 				 "2nd dvb_register_frontend failed (errno = %d)\n",
@@ -1121,7 +1177,7 @@ fail_frontend1:
 		dvb_frontend_detach(dvb->fe[1]);
 fail_frontend0:
 	dvb_frontend_detach(dvb->fe[0]);
-	dvb_unregister_adapter(&dvb->adapter);
+	em28xx_dvb_unregister_adapter(dvb);
 fail_adapter:
 	return result;
 }
@@ -1139,7 +1195,7 @@ static void em28xx_unregister_dvb(struct em28xx_dvb *dvb)
 	if (dvb->fe[1] && !dvb->dont_attach_fe1)
 		dvb_frontend_detach(dvb->fe[1]);
 	dvb_frontend_detach(dvb->fe[0]);
-	dvb_unregister_adapter(&dvb->adapter);
+	em28xx_dvb_unregister_adapter(dvb);
 }
 
 static int em28174_dvb_init_pctv_460e(struct em28xx *dev)
@@ -1457,6 +1513,7 @@ static int em28174_dvb_init_hauppauge_wintv_dualhd_01595(struct em28xx *dev)
 
 	/* attach demod */
 	lgdt3306a_config = hauppauge_01595_lgdt3306a_config;
+	lgdt3306a_config.refcounted_frontend = true;
 	lgdt3306a_config.fe = &dvb->fe[0];
 	lgdt3306a_config.i2c_adapter = &adapter;
 	addr = (dev->ts == PRIMARY_TS) ? 0x59 : 0x0e;
@@ -1480,7 +1537,10 @@ static int em28174_dvb_init_hauppauge_wintv_dualhd_01595(struct em28xx *dev)
 						 adapter,
 						 addr, &si2157_config);
 	if (!dvb->i2c_client_tuner) {
+		dvb_frontend_detach(dvb->fe[0]);
+		dvb->fe[0] = NULL;
 		dvb_module_release(dvb->i2c_client_demod[0]);
+		dvb->i2c_client_demod[0] = NULL;
 		return -ENODEV;
 	}
 
@@ -1718,6 +1778,10 @@ static int em28xx_dvb_init(struct em28xx *dev)
 		return -ENOMEM;
 
 	dev->dvb = dvb;
+	kref_init(&dvb->ref);
+	dvb->dev = dev;
+	kref_get(&dev->ref);
+	usb_get_intf(dev->intf);
 	dvb->fe[0] = NULL;
 	dvb->fe[1] = NULL;
 	dvb->i2c_client_demod[0] = NULL;
@@ -1740,7 +1804,7 @@ static int em28xx_dvb_init(struct em28xx *dev)
 	if (result) {
 		dev_err(&dev->intf->dev,
 			"failed to pre-allocate USB transfer buffers for DVB.\n");
-		kfree(dvb);
+		kref_put(&dvb->ref, em28xx_dvb_free);
 		dev->dvb = NULL;
 		return result;
 	}
@@ -2239,8 +2303,6 @@ static int em28xx_dvb_init(struct em28xx *dev)
 	usb_set_interface(udev, dev->ifnum, dvb_alt);
 	dev_info(&dev->intf->dev, "DVB extension successfully initialized\n");
 
-	kref_get(&dev->ref);
-
 ret:
 	em28xx_set_mode(dev, EM28XX_SUSPEND);
 	mutex_unlock(&dev->lock);
@@ -2248,7 +2310,11 @@ ret:
 
 out_free:
 	em28xx_uninit_usb_xfer(dev, EM28XX_DIGITAL_MODE);
-	kfree(dvb);
+	if (dev->model == EM28174_BOARD_HAUPPAUGE_WINTV_DUALHD_01595) {
+		dvb_module_release(dvb->i2c_client_tuner);
+		dvb_module_release(dvb->i2c_client_demod[0]);
+	}
+	kref_put(&dvb->ref, em28xx_dvb_free);
 	dev->dvb = NULL;
 	goto ret;
 }
@@ -2306,9 +2372,8 @@ static int em28xx_dvb_fini(struct em28xx *dev)
 	dvb_module_release(dvb->i2c_client_demod[1]);
 	dvb_module_release(dvb->i2c_client_demod[0]);
 
-	kfree(dvb);
 	dev->dvb = NULL;
-	kref_put(&dev->ref, em28xx_free_device);
+	kref_put(&dvb->ref, em28xx_dvb_free);
 
 	return 0;
 }
